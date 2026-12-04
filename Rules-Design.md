@@ -12,7 +12,7 @@ A rule is **event, condition, action**:
 | --- | --- |
 | Event | `When<T>` (saved), `WhenDeleted<T>` (deleted), `Every` (a schedule) |
 | Condition | An optional expression filter: `When<Note>(n => n.IsPublished)` |
-| Action | `Do`, `DoQueued`, `Modify`, `ModifyQueued`, `Materialize`, `MaterializeQueued` |
+| Action | `Do`, `DoQueued`, `Modify`, `ModifyQueued`, `Materialize`, `MaterializeQueued`; `DoQueuedBatch`, `ModifyQueuedBatch` for several objects in one call |
 
 The action's name says two things. The verb is the kind of work; `Queued` means it runs from the queue instead of inside the save. LottaDB owns the queues, the pump, retries and status.
 
@@ -68,6 +68,10 @@ RuleBuilder<T> DoQueued(RuleHandler<T> handler);       // named after the method
 RuleBuilder<T> Modify(RuleHandler<T> handler);
 RuleBuilder<T> ModifyQueued(string name, RuleHandler<T> handler);
 RuleBuilder<T> ModifyQueued(RuleHandler<T> handler);   // named after the method
+RuleBuilder<T> DoQueuedBatch(string name, int batchSize, BatchRuleHandler<T> handler);
+RuleBuilder<T> DoQueuedBatch(int batchSize, BatchRuleHandler<T> handler);       // named after the method
+RuleBuilder<T> ModifyQueuedBatch(string name, int batchSize, BatchRuleHandler<T> handler);
+RuleBuilder<T> ModifyQueuedBatch(int batchSize, BatchRuleHandler<T> handler);   // named after the method
 DelayedRuleBuilder<T> After(TimeSpan delay);
 DelayedRuleBuilder<T> At(Func<T, DateTimeOffset?> time);
 
@@ -222,6 +226,33 @@ The write-back is conditional on the ETag the copy was made from. If someone els
 | The filter has no `Changed(...)` | Dropped: LottaDB does not know the inputs |
 
 "The properties the handler set" are the top-level properties that differ between the original and the copy.
+
+### `DoQueuedBatch` and `ModifyQueuedBatch`: several objects in one call
+
+For work whose cost is mostly per call: a service with a batch endpoint (Graph's `$batch`), a model given several texts at once, embeddings. The handler is given a `RuleBatch<T>` and returns nothing:
+
+```csharp
+public delegate Task BatchRuleHandler<T>(RuleBatch<T> batch, CancellationToken cancellationToken);
+
+config.Rules.When<Message>(m => Changed(m.Categories))
+    .DoQueuedBatch("outlook-tag", 20, async (batch, ct) =>
+    {
+        var responses = await graph.BatchAsync(batch.Select(b => Patch(b.Item, b.Context.IdempotencyKey)), ct);
+        foreach (var (item, response) in batch.Zip(responses))
+            if (!response.IsSuccess)
+                item.Fail(new HttpRequestException(response.Error));
+    }, new QueuedRuleOptions { MaxConcurrency = 1 });
+```
+
+- **A batch is what is ready.** A run takes up to `batchSize` ready messages (at most `Rule.MaxBatchSize`, 32: the most a queue hands out at once) and never waits for more: one save is run at once, by itself.
+- **Each object is still its own work.** `RuleBatch<T>` is a list of `RuleBatchItem<T>`: the object (`Item`) and its run (`Context`, with its own `Attempt` and `IdempotencyKey`). When the handler returns, each item not marked with `Fail(error)` is done and its message deleted; a failed one is retried and set aside by itself. Throwing fails them all. Messages are settled after the handler returns, never during it.
+- **Retries run alone.** A message that has failed before is never put in a batch, so one object that keeps failing cannot keep failing the others.
+- **A run is one thing.** Messages a batch cannot take (a retry, a second message for an object already in the batch, a delete's) are given back to the queue, ready at once, and the pump takes them as it takes any message. So `MaxConcurrency` counts batches: with 1, one batch or one retry is in flight, never both.
+- **Time.** A batch may take `RuleTimeout` for each of its objects.
+- **One at a time when it must be.** A drain with a limit (`DrainAsync(max)`), a retry, and a message naming a rule renamed since run one object, as a batch of one.
+- **Inside the handler,** a save of any of the batch's objects does not queue the rule again, and what it saves is one hop further on than the furthest of them.
+- **`ModifyQueuedBatch`** gives the handler copies to edit. The copies it changed and did not fail are written in one transaction, each only if its row is still the version it was copied from. If that cannot be done (an object saved by someone else meanwhile, its lock taken, rows the storage cannot write together), each is written by itself exactly as `ModifyQueued` writes, with the same conflict table above. The result is that of a run for each object alone. A failed copy is never written, however far the handler got with it.
+- **The `embed` rule** LottaDB registers is `ModifyQueuedBatch("embed", 32, EmbedVectors)`.
 
 ### `Materialize`: keep other objects in step
 
@@ -393,7 +424,7 @@ All retry state is in the message. Example: rules A, B and C are listed, and B t
 | `MaxConcurrency` | 4 | How many objects are worked on at once |
 | `RuleMaxAttempts` | 5 | Runs of a rule for an object before it is set aside |
 | `RuleRetryDelay` | 2 s | The wait before the second run; doubles each time, up to 5 minutes |
-| `RuleTimeout` | 5 min | How long one run of a rule may take |
+| `RuleTimeout` | 5 min | How long one run of a rule may take; a batch may take it for each of its objects |
 | `MaxQueueHops` | 16 | How long a chain of queued rules may get |
 
 ### Priority and a rule's own limit

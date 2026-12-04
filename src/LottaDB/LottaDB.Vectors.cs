@@ -85,18 +85,22 @@ public partial class LottaDB
     }
 
     /// <summary>
-    /// What <see cref="Rule.EmbedVectors"/> does, for several objects with one call to the
-    /// embedding generator: the batched run of the <c>embed</c> rule. Nothing is written here.
+    /// What the batch form of <see cref="Rule.EmbedVectors"/> does: embeds the vector fields of
+    /// several objects with one call to the embedding generator, and puts the vectors on them.
+    /// Nothing is written here; the <c>embed</c> rule writes the objects back.
     /// </summary>
-    internal async Task EmbedVectorsAsync(IReadOnlyList<(object Item, string Key)> items, CancellationToken cancellationToken)
+    internal async Task EmbedVectorsAsync(IReadOnlyList<object> items, CancellationToken cancellationToken)
     {
         if (_lottaCatalog.EmbeddingGenerator == null)
             return;
         var plans = new List<VectorPlan>();
-        foreach (var (item, key) in items)
+        foreach (var item in items)
         {
             if (item is not JsonDocument && VectorFieldsOf(item.GetType()).Count > 0)
+            {
+                var key = item.GetKey() ?? GetMeta(item.GetType()).GetKey(item);
                 plans.Add(await PlanVectorsAsync(item, key, known: null, cancellationToken).ConfigureAwait(false));
+            }
         }
         await EmbedAsync(plans, cancellationToken).ConfigureAwait(false);
         foreach (var plan in plans)

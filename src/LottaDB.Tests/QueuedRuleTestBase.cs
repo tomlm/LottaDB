@@ -1484,6 +1484,9 @@ public abstract class QueuedRuleTestBase : LottaTestBase
         hold.Release();
         var db = await b.WaitAsync(TimeSpan.FromSeconds(20), ct);
         Assert.Same(db, await Catalog.GetDatabaseAsync("shared", Configure, ct));
+        // The database id is the same every run: on storage that outlives a run (Azurite), an
+        // earlier run's save is still queued. Reset once open, so the open itself is not touched.
+        await db.ResetDatabaseAsync(ct);
         var saved = await db.SaveAsync(new Actor { Username = "alice" }, ct);
         Assert.Empty(saved.Errors);
         Assert.Equal(1, await WaitingOf<Actor>(db, ct));
@@ -1547,6 +1550,8 @@ public abstract class QueuedRuleTestBase : LottaTestBase
     {
         var ct = TestContext.Current.CancellationToken;
         var ran = new List<string>();
+        // Not what an earlier run of this test left in the queues: its notes' work, never run, would be counted here.
+        await ClearRuleQueuesAsync("found", ct);
         // What an earlier run of the program left: work for actors, which still have a rule, and
         // for notes, which no longer have one.
         async Task LeaveAsync<T>(string key, string rule)

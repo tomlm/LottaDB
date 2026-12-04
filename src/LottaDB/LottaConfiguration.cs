@@ -121,10 +121,10 @@ public class LottaConfiguration : ILottaConfiguration
 
     /// <summary>
     /// Registers one rule per stored type with vector fields, which embeds all of them:
-    /// <c>When&lt;T&gt;(x =&gt; VectorsStale(x)).ModifyQueued("embed", EmbedVectors)</c>. A save
-    /// queues it once, however many fields changed, and its run embeds every stale field in one
-    /// call and writes the object back once. Called when a database with an embedding generator
-    /// and queue storage is opened.
+    /// <c>When&lt;T&gt;(x =&gt; VectorsStale(x)).ModifyQueuedBatch("embed", MaxBatchSize, EmbedVectors)</c>.
+    /// A save queues it once, however many fields changed; a run embeds every stale field of up to
+    /// <see cref="EmbedBatchSize"/> objects in one call and writes them back together. Called when a
+    /// database with an embedding generator and queue storage is opened.
     /// </summary>
     internal void AddEmbedRules()
     {
@@ -154,7 +154,7 @@ public class LottaConfiguration : ILottaConfiguration
         var meta = Internal.TypeMetadata.Build((StorageConfiguration<T>)StorageConfigurations[typeof(T)], AutoKeyProperties);
         if (Internal.StoredVectors.FieldsOf(meta, hasGenerator: true).Count == 0)
             return;
-        Rules.When<T>(x => Rule.VectorsStale(x)).ModifyQueued(LottaDB.EmbedRuleName, Rule.EmbedVectors);
+        Rules.When<T>(x => Rule.VectorsStale(x)).ModifyQueuedBatch(LottaDB.EmbedRuleName, EmbedBatchSize, Rule.EmbedVectors);
     }
 
     /// <summary>Throws if a rule was started with <c>When</c> or <c>WhenDeleted</c> and given no action.</summary>
@@ -221,18 +221,45 @@ public class LottaConfiguration : ILottaConfiguration
         rule.At = at == null ? null : entity => at((T)entity);
         rule.Priority = options?.Priority ?? RulePriority.Normal;
         rule.MaxConcurrency = options?.MaxConcurrency;
-        // The embed rule, LottaDB's own or one registered with Rule.EmbedVectors to narrow it, is run
-        // in batches: its handler is known, so a batch can do what the handler does for each object.
-        if (verb == RuleVerb.Modify && name == LottaDB.EmbedRuleName && after == null && at == null
-            && handler.Method.IsGenericMethod && handler.Method.GetGenericMethodDefinition() == EmbedVectorsMethod)
-            rule.BatchSize = EmbedBatchSize;
+    }
+
+    /// <summary>
+    /// Registers a queued action that takes its objects several at a time (<c>DoQueuedBatch</c>,
+    /// <c>ModifyQueuedBatch</c>), checking its name and batch size. Run for one object (a retry, a
+    /// drain with a limit), its handler is given a batch of one, and what that object is failed
+    /// with is thrown, as a queued rule's handler would throw it.
+    /// </summary>
+    internal void AddQueuedBatchRule<T>(RuleVerb verb, string name, Internal.RuleFilter<T> filter, int batchSize, BatchRuleHandler<T> handler,
+        QueuedRuleOptions? options)
+        where T : class, new()
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        if (batchSize is < 1 or > Rule.MaxBatchSize)
+            throw new ArgumentOutOfRangeException(nameof(batchSize), batchSize, $"A rule's batch size must be from 1 to {Rule.MaxBatchSize}.");
+        if (options?.MaxConcurrency is < 1)
+            throw new ArgumentOutOfRangeException(nameof(options), options.MaxConcurrency, "A rule's MaxConcurrency must be at least 1.");
+
+        async Task<Exception?[]> InvokeBatch(IReadOnlyList<(object Item, RuleContext Context)> given, CancellationToken cancellationToken)
+        {
+            var batch = new RuleBatch<T>(given[0].Context.Db, name, [.. given.Select(g => new RuleBatchItem<T>((T)g.Item, g.Context))]);
+            await handler(batch, cancellationToken).ConfigureAwait(false);
+            return [.. batch.Select(item => item.Failure)];
+        }
+
+        var rule = AddQueuedRule(verb, name, filter, async (entity, context, cancellationToken) =>
+        {
+            var failures = await InvokeBatch([(entity, context)], cancellationToken).ConfigureAwait(false);
+            if (failures[0] is { } failure)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
+        }, project: null);
+        rule.Priority = options?.Priority ?? RulePriority.Normal;
+        rule.MaxConcurrency = options?.MaxConcurrency;
+        rule.BatchSize = batchSize;
+        rule.InvokeBatch = InvokeBatch;
     }
 
     /// <summary>How many objects one run of the embed rule embeds at once.</summary>
-    internal const int EmbedBatchSize = 32;
-
-    private static readonly System.Reflection.MethodInfo EmbedVectorsMethod =
-        typeof(Rule).GetMethod(nameof(Rule.EmbedVectors))!.GetGenericMethodDefinition();
+    internal const int EmbedBatchSize = Rule.MaxBatchSize;
 
     /// <summary>
     /// Registers a <c>Materialize</c> rule, checking its name. It is kept with the queued rules, by

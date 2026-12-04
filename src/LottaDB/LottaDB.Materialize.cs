@@ -239,7 +239,7 @@ public partial class LottaDB
         if (errors.Count > 0)
             throw new AggregateException($"'{key}' was written, but could not be indexed.", errors);
         // The rules of this run that come next are given the object as it now is.
-        if (_asyncRun.Value is { } run && run.Db == this && run.Key == key)
+        if (_asyncRun.Value is { } run && run.Db == this && run.IsFor(key))
             run.Dirty = true;
     }
 

@@ -83,6 +83,12 @@ public partial class LottaDB
         /// <summary>The key of the object the message is for.</summary>
         public string Key { get; } = key;
 
+        /// <summary>For the handler of a batch rule: the keys of all the batch's objects. Null otherwise.</summary>
+        public IReadOnlySet<string>? Keys { get; init; }
+
+        /// <summary>Whether the run is for the object of <paramref name="key"/>: the message's, or one of its batch's.</summary>
+        public bool IsFor(string key) => Key == key || Keys?.Contains(key) == true;
+
         /// <summary>The rule now running.</summary>
         public string RuleId = "";
 
@@ -427,7 +433,7 @@ public partial class LottaDB
         // is what keeps a rule from triggering itself, and neither are the rules the run has yet
         // to do, since they are about to be given the object as saved here.
         var run = _asyncRun.Value;
-        var own = run != null && run.Db == this && run.Key == key ? run : null;
+        var own = run != null && run.Db == this && run.IsFor(key) ? run : null;
         if (own != null)
             own.Dirty = true;
 
@@ -757,13 +763,15 @@ public partial class LottaDB
                         if (next.Queue is { } queue && next.Message is { } message)
                         {
                             // A rule run in batches takes more of its queue's messages with this one,
-                            // unless the drain has a limit, which is kept one message at a time.
+                            // unless the drain has a limit, which is kept one message at a time, or this
+                            // one is run by itself (being retried, say), so none are taken only to be given back.
                             // They are taken here, before the pump looks again, so it does not take them first.
                             // The slot and the queue's place stay the pump's until the run's task exists:
                             // if the receive throws (cancelled), they are given back here, as the run's
                             // own finally never starts.
                             Task<int> run;
-                            if (max is null && BatchRuleOf(queue) is { } batched)
+                            if (max is null && BatchRuleOf(queue) is { } batched
+                                && Batchable(RuleMessage.TryParse(message.Body.ToString()), batched, DateTimeOffset.UtcNow))
                             {
                                 QueueMessage[] more;
                                 try
@@ -1292,10 +1300,26 @@ public partial class LottaDB
         await rule.Invoke(copy, new RuleContext(this, rule.Name, rule.Id, attempt, copy, etag), cancellationToken).ConfigureAwait(false);
 
         var copyJson = JsonSerializer.Serialize(copy, type);
-        var jsonChanged = copyJson != originalJson;
-        if (!jsonChanged && SameVectors(copy, original))
+        if (copyJson == originalJson && SameVectors(copy, original))
             return;   // nothing changed, nothing to write
+        await WriteModifiedAsync(rule, original, originalJson, copy, copyJson, run, cancellationToken).ConfigureAwait(false);
+    }
 
+    /// <summary>
+    /// Writes what a <c>ModifyQueued</c> rule's handler made of a copy: the copy itself, if the
+    /// object is still the version it was copied from; otherwise the handler's changes applied to
+    /// the newer version when that is safe, and dropped when it is not (see <see cref="RunModifyAsync"/>).
+    /// </summary>
+    /// <param name="original">The object as read for the run.</param>
+    /// <param name="originalJson">Its JSON, as read.</param>
+    /// <param name="copy">The copy as the handler left it, carrying <paramref name="originalJson"/> as the JSON it was loaded with.</param>
+    /// <param name="copyJson">The copy's JSON as the handler left it.</param>
+    /// <param name="run">The run, told when the object turns out to have been saved by someone else.</param>
+    private async Task WriteModifiedAsync(QueuedRule rule, object original, string originalJson, object copy, string copyJson, AsyncRun run, CancellationToken cancellationToken)
+    {
+        var type = original.GetType();
+        var key = AsyncKeyOf(original);
+        var jsonChanged = copyJson != originalJson;
         try
         {
             // Conditional on the ETag the copy was made from.
