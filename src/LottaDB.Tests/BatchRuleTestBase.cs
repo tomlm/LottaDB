@@ -497,6 +497,42 @@ public abstract class BatchRuleTestBase : LottaTestBase
         Assert.Equal(2, third.Poisoned);
     }
 
+    /// <summary>Tags that cannot be written: reading them fails.</summary>
+    private sealed class UnwritableTags : List<string>, IEnumerable<string>
+    {
+        IEnumerator<string> IEnumerable<string>.GetEnumerator() => throw new InvalidOperationException("these tags cannot be read");
+    }
+
+    [Fact]
+    public async Task ModifyQueuedBatch_ACopyThatCannotBeWritten_FailsOnlyItsObject()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var db = await CreateDbAsync(opts =>
+        {
+            OneAtATime(opts, maxAttempts: 1);
+            opts.Rules.When<Note>(n => Changed(n.Content)).ModifyQueuedBatch("summarize", 10, (batch, _) =>
+            {
+                foreach (var item in batch)
+                {
+                    item.Item.AuthorId = "summarized";
+                    if (item.Item.NoteId == "n2")
+                        item.Item.Tags = new UnwritableTags();
+                }
+                return Task.CompletedTask;
+            });
+        }, cancellationToken: ct);
+        foreach (var id in new[] { "n1", "n2", "n3" })
+            await db.SaveAsync(new Note { NoteId = id, Content = id }, ct);
+
+        await DrainAllAsync(db, ct);
+
+        // The handler returned: the copies that could be written are, and only n2 failed.
+        Assert.Equal("summarized", (await db.GetAsync<Note>("n1", ct))!.AuthorId);
+        Assert.Equal("summarized", (await db.GetAsync<Note>("n3", ct))!.AuthorId);
+        Assert.Equal("", (await db.GetAsync<Note>("n2", ct))!.AuthorId);
+        Assert.Equal(1, (await RuleOf(db, "summarize", ct)).Poisoned);
+    }
+
     [Fact]
     public async Task ModifyQueuedBatch_WhenAnObjectWasSavedMeanwhile_EachIsWrittenAsARunForItAloneWouldWriteIt()
     {

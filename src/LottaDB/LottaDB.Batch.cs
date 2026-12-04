@@ -388,7 +388,17 @@ public partial class LottaDB
         foreach (var item in done)
         {
             // Taken before the batch write, which runs the in-save Modify rules on the copies.
-            item.CopyJson = JsonSerializer.Serialize(item.Copy!, item.Copy!.GetType());
+            // A copy the handler left unwritable (a reference cycle, say) is that object's failure
+            // alone, as in a run for it by itself; the others are still written.
+            try
+            {
+                item.CopyJson = JsonSerializer.Serialize(item.Copy!, item.Copy!.GetType());
+            }
+            catch (Exception e)
+            {
+                item.State.Failed[rule.Id] = e;
+                continue;
+            }
             if (item.CopyJson != item.OriginalJson || !SameVectors(item.Copy, item.Original!))
                 changed.Add(item);
         }
