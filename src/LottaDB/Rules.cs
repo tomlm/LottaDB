@@ -97,9 +97,9 @@ public static class Rule
     /// (a queued run coming up, a backfill), it is true, and <see cref="EmbedVectors"/> finds out.
     /// <para>
     /// LottaDB registers, for each type with vector fields, the rule
-    /// <c>When&lt;T&gt;(x =&gt; VectorsStale(x)).ModifyQueued("embed", EmbedVectors)</c>, unless the
+    /// <c>When&lt;T&gt;(x =&gt; VectorsStale(x)).ModifyQueuedBatch("embed", MaxBatchSize, EmbedVectors)</c>, unless the
     /// configuration already has a rule named <c>embed</c> for the type. Register your own under that
-    /// name to narrow it: <c>When&lt;Note&gt;(n =&gt; n.IsPublished &amp;&amp; VectorsStale(n)).ModifyQueued("embed", EmbedVectors)</c>.
+    /// name to narrow it: <c>When&lt;Note&gt;(n =&gt; n.IsPublished &amp;&amp; VectorsStale(n)).ModifyQueuedBatch("embed", MaxBatchSize, EmbedVectors)</c>.
     /// </para>
     /// </summary>
     /// <param name="item">The object the rule is for.</param>
@@ -119,6 +119,18 @@ public static class Rule
     /// </summary>
     public static Task EmbedVectors<T>(T item, RuleContext context, CancellationToken cancellationToken) where T : class
         => context.Db.EmbedVectorsAsync(item, cancellationToken);
+
+    /// <summary>
+    /// A <c>ModifyQueuedBatch</c> handler that embeds the vector fields of every object of the batch
+    /// whose text has no vector, all of them in one call to the catalog's embedding generator (a
+    /// text that comes more than once is embedded once), and keeps the vectors on the objects' rows.
+    /// The <c>embed</c> rule LottaDB registers uses it. See <see cref="VectorsStale"/>.
+    /// </summary>
+    public static Task EmbedVectors<T>(RuleBatch<T> batch, CancellationToken cancellationToken) where T : class
+    {
+        ArgumentNullException.ThrowIfNull(batch);
+        return batch.Db.EmbedVectorsAsync([.. batch.Select(b => (object)b.Item)], cancellationToken);
+    }
 }
 
 /// <summary>
@@ -1230,9 +1242,8 @@ internal sealed class QueuedRule
     public int? MaxConcurrency { get; set; }
 
     /// <summary>
-    /// The most objects one run of the rule takes at once, from its own queue; 1 for one at a
-    /// time. A batch rule (<see cref="InvokeBatch"/>) is given them in one call; the <c>embed</c>
-    /// rule (<see cref="Rule.EmbedVectors"/>) embeds them in one call to the embedding generator.
+    /// The most objects one run of a batch rule (<see cref="InvokeBatch"/>) takes at once, from
+    /// its own queue, and gives its handler in one call; 1 for every other rule.
     /// </summary>
     public int BatchSize { get; set; } = 1;
 

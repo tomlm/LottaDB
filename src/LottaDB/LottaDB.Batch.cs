@@ -5,12 +5,11 @@ using Lotta.Internal;
 
 namespace Lotta;
 
-// Rules run in batches: a batch rule (DoQueuedBatch, ModifyQueuedBatch), whose handler is given
-// several objects in one call, and the embed rule, which embeds every text of a batch in one call
-// to the model. A batch takes up to QueuedRule.BatchSize ready messages from the rule's own queue;
-// a ModifyQueued batch writes every changed row in one conditional transaction. Everything else is
-// as for one message: a turn per object, the rule's filter, a result put on a newer version of an
-// object saved meanwhile, and each message settled by itself.
+// Batch rules (DoQueuedBatch, ModifyQueuedBatch, and the embed rule, which is a ModifyQueuedBatch):
+// a run takes up to QueuedRule.BatchSize ready messages from the rule's own queue and gives their
+// objects to the handler in one call; a Modify batch writes every changed row in one conditional
+// transaction. Everything else is as for one message: a turn per object, the rule's filter, a
+// result put on a newer version of an object saved meanwhile, and each message settled by itself.
 public partial class LottaDB
 {
     /// <summary>One message of a batch, and how its run went.</summary>
@@ -28,7 +27,7 @@ public partial class LottaDB
 
         public MessageRun State { get; } = new();
 
-        /// <summary>The object as read, and the copy a Modify rule changes (the embed rule puts the vectors on it).</summary>
+        /// <summary>The object as read, and, for a Modify rule, the copy its handler changes.</summary>
         public object? Original, Copy;
 
         /// <summary>For a Modify batch rule: the object's JSON as read, and the copy's as the handler left it.</summary>
@@ -48,10 +47,10 @@ public partial class LottaDB
         return each.Ticks > most.Ticks / count ? most : TimeSpan.FromTicks(each.Ticks * count);
     }
 
-    /// <summary>The rule a queue runs in batches, if it does.</summary>
+    /// <summary>The rule a queue runs in batches, if it does: a batch rule whose batch size is more than one.</summary>
     private QueuedRule? BatchRuleOf(TypeQueue queue) =>
         queue.Rule is { } id && queue.Type is { } type
-            ? QueuedRulesFor(type).FirstOrDefault(r => r.Id == id && r.BatchSize > 1)
+            ? QueuedRulesFor(type).FirstOrDefault(r => r.Id == id && r.InvokeBatch != null && r.BatchSize > 1)
             : null;
 
     /// <summary>
@@ -183,9 +182,7 @@ public partial class LottaDB
             Task run;
             // Outside the write lease and with no save chain's context, as for one message.
             using (ExecutionContext.SuppressFlow())
-                run = rule.InvokeBatch != null
-                    ? Task.Run(() => RunRuleBatchAsync(queue, rule, items, ruleState, runCts.Token, cancellationToken))
-                    : Task.Run(() => EmbedBatchAsync(queue, rule, items, ruleState, runCts.Token, cancellationToken));
+                run = Task.Run(() => RunRuleBatchAsync(queue, rule, items, ruleState, runCts.Token, cancellationToken));
             await run.ConfigureAwait(false);
         }
         catch (Exception) when (cancellationToken.IsCancellationRequested || items.All(i => i.HoldLost))
@@ -221,88 +218,6 @@ public partial class LottaDB
                 await SettleAsync(queue, item.Received.MessageId, item.Receipt, item.Message, item.State).ConfigureAwait(false);
         }
         return runs;
-    }
-
-    /// <summary>
-    /// Reads the batch's objects, embeds the texts that have no vector in one call, and writes
-    /// the vectors back: all in one conditional transaction, or, where an object was saved by
-    /// someone else meanwhile, one by one onto its newer version.
-    /// </summary>
-    /// <param name="token">Cancelled when the run must stop: closing, a cancelled drain, or every hold lost.</param>
-    /// <param name="stopping">Cancelled only for closing or a cancelled drain, which are no fault of the rule.</param>
-    private async Task EmbedBatchAsync(TypeQueue queue, QueuedRule rule, List<BatchItem> items, RuleState ruleState, CancellationToken token, CancellationToken stopping)
-    {
-        var work = await ReadBatchAsync(queue, rule, items, token).ConfigureAwait(false);
-        if (work.Count == 0)
-            return;
-
-        using var ruleCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-        ruleCts.CancelAfter(BatchTimeout(work.Count));
-        Interlocked.Add(ref ruleState.Running, work.Count);
-        try
-        {
-            foreach (var item in work)
-            {
-                var original = item.Original!;
-                var json = original.GetJson() ?? JsonSerializer.Serialize(original, original.GetType());
-                item.Copy = CopyOf(json, original.GetType(), item.Key, original.GetETag(), original);
-            }
-            await EmbedVectorsAsync([.. work.Select(item => (item.Copy!, item.Key))], ruleCts.Token).ConfigureAwait(false);
-
-            var changed = work.Where(item => !SameVectors(item.Copy!, item.Original!)).ToList();
-            if (changed.Count > 0 && !await SaveCopiesAsync(rule, changed, ruleCts.Token).ConfigureAwait(false))
-            {
-                // Some object was saved by someone else meanwhile, so nothing was written: each is
-                // written by itself, onto its newer version where it has one.
-                foreach (var item in changed)
-                {
-                    try
-                    {
-                        await WriteVectorsAsync(rule, item, ruleCts.Token).ConfigureAwait(false);
-                    }
-                    catch (Exception e) when (e is not OperationCanceledException and not WriteLockUnavailableException)
-                    {
-                        item.State.Failed[rule.Id] = e;
-                    }
-                }
-            }
-
-            foreach (var item in work.Where(item => !item.State.Failed.ContainsKey(rule.Id)))
-                item.State.Pending.Remove(rule.Id);
-            ruleState.LastError = work.Select(item => item.State.Failed.GetValueOrDefault(rule.Id)?.Message).LastOrDefault(error => error != null);
-        }
-        catch (Exception) when (stopping.IsCancellationRequested)
-        {
-            // Closing, or a cancelled drain: no fault of the rule, and no run.
-            foreach (var item in work)
-            {
-                item.State.Runs = 0;
-                item.State.Interrupted = true;
-            }
-        }
-        catch (Exception) when (token.IsCancellationRequested)
-        {
-            throw;   // every hold was lost: stop, and settle nothing
-        }
-        catch (WriteLockUnavailableException)
-        {
-            foreach (var item in work)
-                item.State.Contended = true;
-        }
-        catch (OperationCanceledException) when (ruleCts.IsCancellationRequested)
-        {
-            foreach (var item in work)
-                item.State.Failed[rule.Id] = new TimeoutException($"The run was stopped after {BatchTimeout(work.Count)}.");
-        }
-        catch (Exception e)
-        {
-            foreach (var item in work)
-                item.State.Failed[rule.Id] = e;
-        }
-        finally
-        {
-            Interlocked.Add(ref ruleState.Running, -work.Count);
-        }
     }
 
     /// <summary>
@@ -568,38 +483,6 @@ public partial class LottaDB
             _asyncRun.Value = null;
             _chainChanges.Value = null;
             _chainErrors.Value = null;
-        }
-    }
-
-    /// <summary>
-    /// Writes one copy's vectors as a run of the rule for that object alone would: the copy if its
-    /// row is unchanged, otherwise the vectors put on the newest version.
-    /// </summary>
-    private async Task WriteVectorsAsync(QueuedRule rule, BatchItem item, CancellationToken cancellationToken)
-    {
-        _asyncRun.Value = new AsyncRun(this, item.Message.Hop, item.Key) { RuleId = rule.Id };
-        try
-        {
-            // A fresh copy of the version that was read, with the embedded vectors put on it: the
-            // batch's copy may already have been through the in-save Modify rules (and had its
-            // JSON replaced by the batch write), so saving it would apply those rules twice.
-            var original = item.Original!;
-            var json = original.GetJson() ?? JsonSerializer.Serialize(original, original.GetType());
-            var fresh = CopyOf(json, original.GetType(), item.Key, original.GetETag(), original);
-            AddVectors(fresh, item.Copy!);
-            try
-            {
-                await SaveAsync(fresh, cancellationToken).ConfigureAwait(false);
-                return;
-            }
-            catch (ConcurrencyException)
-            {
-            }
-            await WriteVectorsOntoLatestAsync(rule, item.Key, item.Copy!.GetType(), item.Copy, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            _asyncRun.Value = null;
         }
     }
 

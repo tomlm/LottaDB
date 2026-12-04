@@ -53,7 +53,7 @@ Because vectors share the object's row:
 For every type with `[Vector]` properties, LottaDB registers:
 
 ```csharp
-Rules.When<T>(x => VectorsStale(x)).ModifyQueued("embed", EmbedVectors);
+Rules.When<T>(x => VectorsStale(x)).ModifyQueuedBatch("embed", Rule.MaxBatchSize, EmbedVectors);
 ```
 
 - **`VectorsStale(x)`** is true when any vector field has no stored vector, or its stored hash does not match hash(model + current text). It is a condition on state, not an event:
@@ -75,7 +75,7 @@ Rules.When<T>(x => VectorsStale(x)).ModifyQueued("embed", EmbedVectors);
 
 The built-in rule needs two things `ModifyQueued` does not have yet. Both are general features, not special cases for vectors.
 
-1. **Batches.** Built for the `embed` rule only, not as a general batch handler: its handler is known (`EmbedVectors`), so the queue can do for many objects what the handler does for one. Any rule registered as `ModifyQueued("embed", EmbedVectors)`, LottaDB's own or an app's narrower one, has a queue of its own and is run up to 32 objects at a time:
+1. **Batches.** First built for the `embed` rule alone; since generalized as `ModifyQueuedBatch` (see Rules-Design.md), which the `embed` rule now is: `EmbedVectors` has a batch form, given up to 32 objects at a time. A narrower rule an app registers as `ModifyQueuedBatch("embed", ..., EmbedVectors)` is batched the same way; one registered as `ModifyQueued("embed", EmbedVectors)` runs one object at a time.
 
    - **One call and one write.** Every stale text of the batch goes to the model in **one** `GenerateAsync` call (a text that occurs twice is embedded once). The rows are written in **one** transaction, each only if it is still the version that was read (`UpdateReplace` with its ETag), then indexed.
    - **Measured need.** In Symplist Reno, one passage at a time, the GPU sat at 1-3%: the time went to reading the row, writing it, indexing it and settling its message, not to the model.
@@ -84,7 +84,7 @@ The built-in rule needs two things `ModifyQueued` does not have yet. Both are ge
    - **Quantized models.** A full-precision model gives a text the same vector alone or in a batch (checked with all-MiniLM-L6-v2). A quantized one (`model_quantized.onnx`, as LottaDB's tests use) scales by the whole batch, so a stored vector can differ slightly from the same text embedded alone as a query: close (cosine above 0.95 in the tests), not equal.
    - **Not batched:** a drain with a limit (`DrainAsync(max)`), which runs one object at a time, and a message the batch cannot take as it is (a second one for the same object, a delete's), which is run by itself.
 
-   A general batch handler for any rule (`ModifyQueued(name, (IReadOnlyList<T> items, ...) => ...)`) can still come later if another rule needs it.
+   Retries are not batched: a message that failed before is run by itself.
 
 2. **Internal writes that do not dispatch rules.** A `ModifyQueued` write-back is an ordinary save, so every unconditional rule on the type would run again. For example, `When<Message>().Materialize("passages", ...)` would re-produce every message's passages after its embedding. The embed rule writes only `_`-columns, which nothing user-visible depends on, so its write skips rule dispatch. The ETag still changes (see Costs).
 
