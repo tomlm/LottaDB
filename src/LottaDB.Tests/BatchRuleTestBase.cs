@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Lotta.Internal;
 using static Lotta.Rule;
 
 namespace Lotta.Tests;
@@ -189,6 +190,55 @@ public abstract class BatchRuleTestBase : LottaTestBase
         Assert.Equal(1, rule.Poisoned);
         Assert.Equal("bob's mailbox is gone", rule.LastError);
         Assert.Equal(0, await WaitingOf<Actor>(db, ct));
+    }
+
+    [Fact]
+    public async Task WorkGivenBack_WaitsForTheRulesOwnLimit()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var calls = new ConcurrentQueue<string[]>();
+        var running = 0;
+        var peak = 0;
+        var db = await CreateDbAsync(opts =>
+        {
+            opts.QueueMode = QueueMode.Manual;
+            opts.MaxConcurrency = 4;   // room for more runs, but the rule allows one at a time
+            opts.RuleRetryDelay = TimeSpan.Zero;
+            opts.Rules.When<Actor>().DoQueuedBatch("notify", 10, async (batch, token) =>
+            {
+                var now = Interlocked.Increment(ref running);
+                InterlockedMax(ref peak, now);
+                calls.Enqueue([.. batch.Select(b => b.Item.Username).Order()]);
+                // Long enough for work given back to start beside it, if the limit let it.
+                await Task.Delay(500, token);
+                Interlocked.Decrement(ref running);
+            }, new QueuedRuleOptions { MaxConcurrency = 1 });
+            // Quick work of another type: when it ends, mid-batch, the drain looks for more, and finds what was given back.
+            opts.Rules.When<Note>().DoQueued("tick", (_, _, token) => Task.Delay(100, token));
+        }, cancellationToken: ct);
+        await SaveActorsAsync(db, ct, "dave");
+        await db.DrainAsync(cancellationToken: ct);
+        calls.Clear();
+
+        // Fresh work for two objects, and dave's work being retried, which a batch cannot take: it is given back.
+        await SaveActorsAsync(db, ct, "alice", "bob");
+        var queue = Catalog.GetQueueServiceClient()!.GetQueueClient(
+            RuleQueueNames.Queue(Catalog.Name, nameof(WorkGivenBack_WaitsForTheRulesOwnLimit).Replace("_", ""), typeof(Actor), "Actor/notify"));
+        await queue.SendMessageAsync(new RuleMessage { Key = "dave", Rules = ["Actor/notify"], Attempts = new() { ["Actor/notify"] = 1 } }.ToText(), ct);
+        await db.SaveAsync(new Note { NoteId = "n1", Content = "a" }, ct);
+
+        Assert.Equal(4, await db.DrainAsync(cancellationToken: ct));
+
+        Assert.Equal(1, peak);
+        Assert.Contains(["alice", "bob"], calls);
+        Assert.Contains(["dave"], calls);
+        Assert.Equal(["alice", "bob", "dave"], calls.SelectMany(c => c).Order());
+
+        static void InterlockedMax(ref int target, int value)
+        {
+            int seen;
+            while ((seen = Volatile.Read(ref target)) < value && Interlocked.CompareExchange(ref target, value, seen) != seen) { }
+        }
     }
 
     [Fact]
