@@ -312,6 +312,12 @@ public partial class LottaDB
             {
                 _asyncRun.Value = null;
             }
+            // Told to stop while the handler ran: what it failed an object with then (often the
+            // cancellation, caught) is the stop's doing, not the object's. Stopped here, the batch
+            // is interrupted and its work stays queued with no failure counted, as when a handler
+            // of one message throws then. (A run for one object throws what its object was failed
+            // with, so it is stopped that way already.)
+            token.ThrowIfCancellationRequested();
             for (var i = 0; i < work.Count; i++)
             {
                 if (failures[i] is { } failure)

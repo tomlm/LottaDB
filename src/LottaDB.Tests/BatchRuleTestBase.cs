@@ -281,6 +281,44 @@ public abstract class BatchRuleTestBase : LottaTestBase
     }
 
     [Fact]
+    public async Task ACancelledDrain_LeavesTheBatchQueued_EvenWhenTheHandlerFailedItsObjectsWithTheCancellation()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var drainCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var db = await CreateDbAsync(opts =>
+        {
+            OneAtATime(opts, maxAttempts: 1);   // a counted failure would be set aside
+            opts.Rules.When<Actor>().DoQueuedBatch("notify", 10, async (batch, token) =>
+            {
+                started.TrySetResult();
+                // Each object's work caught by itself, the cancellation with it, and the handler returns.
+                foreach (var item in batch)
+                {
+                    try
+                    {
+                        await Task.Delay(Timeout.Infinite, token);
+                    }
+                    catch (OperationCanceledException e)
+                    {
+                        item.Fail(e);
+                    }
+                }
+            });
+        }, cancellationToken: ct);
+        await SaveActorsAsync(db, ct, "alice", "bob");
+
+        var drain = db.DrainAsync(cancellationToken: drainCts.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(20), ct);
+        drainCts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => drain.WaitAsync(TimeSpan.FromSeconds(20), ct));
+        var rule = await RuleOf(db, "notify", ct);
+        Assert.Equal((0, null), (rule.Poisoned, rule.LastError));
+        Assert.Equal(2, await WaitingOf<Actor>(db, ct));
+    }
+
+    [Fact]
     public async Task ABatchRule_NamedAfterItsMethod()
     {
         var ct = TestContext.Current.CancellationToken;
