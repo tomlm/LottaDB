@@ -443,6 +443,9 @@ public partial class LottaDB
                 var copy = items[i].Copy!;
                 var key = items[i].Key;
                 before[i] = copy.GetJson();
+                // Inside the object's own run, as a run for it alone saves it: what an in-save
+                // handler saves is a hop further on, so MaxQueueHops still ends a chain of rules.
+                _asyncRun.Value = new AsyncRun(this, items[i].Message.Hop, key) { RuleId = rule.Id };
                 // As SaveAsync does before its write.
                 await NotePreviousAsync(copy, key, before[i], cancellationToken).ConfigureAwait(false);
                 if (await RunModifiesAsync(copy, cancellationToken).ConfigureAwait(false) is { } modifyErrors)
