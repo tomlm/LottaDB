@@ -763,13 +763,15 @@ public partial class LottaDB
                         if (next.Queue is { } queue && next.Message is { } message)
                         {
                             // A rule run in batches takes more of its queue's messages with this one,
-                            // unless the drain has a limit, which is kept one message at a time.
+                            // unless the drain has a limit, which is kept one message at a time, or this
+                            // one is run by itself (being retried, say), so none are taken only to be given back.
                             // They are taken here, before the pump looks again, so it does not take them first.
                             // The slot and the queue's place stay the pump's until the run's task exists:
                             // if the receive throws (cancelled), they are given back here, as the run's
                             // own finally never starts.
                             Task<int> run;
-                            if (max is null && BatchRuleOf(queue) is { } batched)
+                            if (max is null && BatchRuleOf(queue) is { } batched
+                                && Batchable(RuleMessage.TryParse(message.Body.ToString()), batched, DateTimeOffset.UtcNow))
                             {
                                 QueueMessage[] more;
                                 try

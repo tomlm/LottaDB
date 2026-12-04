@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using Azure;
 using Azure.Storage.Queues.Models;
@@ -54,6 +55,15 @@ public partial class LottaDB
             : null;
 
     /// <summary>
+    /// Whether a batch of <paramref name="rule"/> can take a message as it is: one for the rule
+    /// alone, for a save, due, and not being retried.
+    /// </summary>
+    private static bool Batchable([NotNullWhen(true)] RuleMessage? message, QueuedRule rule, DateTimeOffset now) =>
+        message is { Rules: [var only], Deleted: null, Tombstone: null } && only == rule.Id
+            && message.AttemptsOf(rule.Id) == 0
+            && (message.Due is not { } due || due <= now);
+
+    /// <summary>
     /// Takes as many more of a queue's ready messages as the rule's batch size leaves room for,
     /// beside the one the pump has taken. None, if the queue cannot be read just now.
     /// </summary>
@@ -87,9 +97,7 @@ public partial class LottaDB
         foreach (var message in received)
         {
             var parsed = RuleMessage.TryParse(message.Body.ToString());
-            if (parsed is { Rules: [var only], Deleted: null, Tombstone: null } && only == rule.Id
-                && parsed.AttemptsOf(rule.Id) == 0
-                && (parsed.Due is not { } due || due <= now) && keys.Add(parsed.Key))
+            if (Batchable(parsed, rule, now) && keys.Add(parsed.Key))
                 items.Add(new BatchItem(message, parsed));
             else if (message == received[0])
                 break;   // the first cannot be batched: run by itself, and the rest given back
