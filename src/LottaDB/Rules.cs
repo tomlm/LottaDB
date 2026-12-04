@@ -106,6 +106,12 @@ public static class Rule
     public static bool VectorsStale(object item) => item.GetVectorsStale() ?? true;
 
     /// <summary>
+    /// The most objects one call of a batch rule (<c>DoQueuedBatch</c>, <c>ModifyQueuedBatch</c>)
+    /// can be given: the most messages a queue hands out at once.
+    /// </summary>
+    public const int MaxBatchSize = 32;
+
+    /// <summary>
     /// A <c>ModifyQueued</c> handler that embeds the vector fields of the object whose text has no
     /// vector, in one call to the catalog's embedding generator, and keeps the vectors on the
     /// object's row. The search index then gets them, and <c>Similar</c> finds the object.
@@ -388,6 +394,52 @@ public sealed class RuleBuilder<T> where T : class, new()
         => DoQueued(RuleQueueNames.RuleNameFromExpression(handlerExpression, nameof(DoQueued)), handler);
 
     /// <summary>
+    /// Run a task later, from a queue, as <see cref="DoQueued(string, RuleHandler{T})"/>, for
+    /// several objects in one call: a service with a batch call, a model given several texts at
+    /// once. The handler is given what work is ready, up to <paramref name="batchSize"/> objects,
+    /// and never waits for a batch to fill: one save is run at once, by itself. When it returns,
+    /// each object it did not mark with <see cref="RuleBatchItem{T}.Fail"/> is done; throwing
+    /// fails them all.
+    /// <para>
+    /// Each object's work is still its own: retried, counted and set aside by itself, as for
+    /// <see cref="DoQueued(string, RuleHandler{T})"/>. Work being retried is run by itself, so
+    /// that one object that fails cannot keep failing the others. The rule has a queue of its own;
+    /// <see cref="QueuedRuleOptions.MaxConcurrency"/> limits how many batches run at once, and a
+    /// batch may take <see cref="ILottaConfiguration.RuleTimeout"/> for each of its objects. A
+    /// <see cref="LottaDB.DrainAsync"/> with a limit runs one object at a time.
+    /// </para>
+    /// </summary>
+    /// <param name="name">Identifies the rule, as for <see cref="DoQueued(string, RuleHandler{T})"/>.</param>
+    /// <param name="batchSize">The most objects one call is given: 1 to <see cref="Rule.MaxBatchSize"/>.</param>
+    /// <param name="handler">The work to do, for the batch.</param>
+    /// <exception cref="ArgumentException">The name is not a valid rule name, or is already used for the type.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="batchSize"/> is not from 1 to <see cref="Rule.MaxBatchSize"/>.</exception>
+    /// <exception cref="NotSupportedException">Thrown when the database is opened, if its storage has no queues.</exception>
+    public RuleBuilder<T> DoQueuedBatch(string name, int batchSize, BatchRuleHandler<T> handler) => DoQueuedBatch(name, batchSize, handler, options: null);
+
+    /// <summary>
+    /// Run a task later, for several objects in one call, as <see cref="DoQueuedBatch(string, int, BatchRuleHandler{T})"/>,
+    /// with a priority or a concurrency limit of its own; see <see cref="QueuedRuleOptions"/>.
+    /// </summary>
+    public RuleBuilder<T> DoQueuedBatch(string name, int batchSize, BatchRuleHandler<T> handler, QueuedRuleOptions? options)
+    {
+        _config.AddQueuedBatchRule(RuleVerb.Do, name, _filter, batchSize, handler, options);
+        _rule.Actions++;
+        return this;
+    }
+
+    /// <summary>
+    /// Run a task later, for several objects in one call, as <see cref="DoQueuedBatch(string, int, BatchRuleHandler{T})"/>,
+    /// with the rule named after the handler method: <c>TagAsync</c> gives <c>tag</c>.
+    /// </summary>
+    /// <param name="batchSize">The most objects one call is given: 1 to <see cref="Rule.MaxBatchSize"/>.</param>
+    /// <param name="handler">A method: <c>Tag</c> or <c>handlers.Tag</c>. A lambda has no name, so give one with the other overload.</param>
+    /// <param name="handlerExpression">Filled in by the compiler with the source text of <paramref name="handler"/>.</param>
+    public RuleBuilder<T> DoQueuedBatch(int batchSize, BatchRuleHandler<T> handler,
+        [CallerArgumentExpression(nameof(handler))] string? handlerExpression = null)
+        => DoQueuedBatch(RuleQueueNames.RuleNameFromExpression(handlerExpression, nameof(DoQueuedBatch)), batchSize, handler);
+
+    /// <summary>
     /// Change the object as part of the save: stamp a time, normalise a value, work out a
     /// property from others. The handler is given the object being saved, before it is written,
     /// and edits it; the one write then stores the result, and the caller's object carries the
@@ -467,6 +519,51 @@ public sealed class RuleBuilder<T> where T : class, new()
     public RuleBuilder<T> ModifyQueued(RuleHandler<T> handler,
         [CallerArgumentExpression(nameof(handler))] string? handlerExpression = null)
         => ModifyQueued(RuleQueueNames.RuleNameFromExpression(handlerExpression, nameof(ModifyQueued)), handler);
+
+    /// <summary>
+    /// Change objects later, from a queue, as <see cref="ModifyQueued(string, RuleHandler{T})"/>,
+    /// several in one call: embeddings, a model classifying several texts at once. Each
+    /// <see cref="RuleBatchItem{T}.Item"/> is a copy of its object as it is when the batch runs;
+    /// the handler edits the copies and returns. The copies it changed are then written back
+    /// together, each only if its object is still the version it was copied from; where one was
+    /// saved by someone else meanwhile, each is written by itself, as
+    /// <see cref="ModifyQueued(string, RuleHandler{T})"/> would write it. The result is that of a
+    /// run for each object alone.
+    /// <para>
+    /// The copy of an object marked with <see cref="RuleBatchItem{T}.Fail"/> is not written, and
+    /// its work is retried by itself; throwing writes none of them. Batches are made as for
+    /// <see cref="DoQueuedBatch(string, int, BatchRuleHandler{T})"/>.
+    /// </para>
+    /// </summary>
+    /// <param name="name">Identifies the rule, as for <see cref="ModifyQueued(string, RuleHandler{T})"/>.</param>
+    /// <param name="batchSize">The most objects one call is given: 1 to <see cref="Rule.MaxBatchSize"/>.</param>
+    /// <param name="handler">The work to do, on the copies it is given.</param>
+    /// <exception cref="ArgumentException">The name is not a valid rule name, or is already used for the type.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="batchSize"/> is not from 1 to <see cref="Rule.MaxBatchSize"/>.</exception>
+    /// <exception cref="NotSupportedException">Thrown when the database is opened, if its storage has no queues.</exception>
+    public RuleBuilder<T> ModifyQueuedBatch(string name, int batchSize, BatchRuleHandler<T> handler) => ModifyQueuedBatch(name, batchSize, handler, options: null);
+
+    /// <summary>
+    /// Change objects later, several in one call, as <see cref="ModifyQueuedBatch(string, int, BatchRuleHandler{T})"/>,
+    /// with a priority or a concurrency limit of its own; see <see cref="QueuedRuleOptions"/>.
+    /// </summary>
+    public RuleBuilder<T> ModifyQueuedBatch(string name, int batchSize, BatchRuleHandler<T> handler, QueuedRuleOptions? options)
+    {
+        _config.AddQueuedBatchRule(RuleVerb.Modify, name, _filter, batchSize, handler, options);
+        _rule.Actions++;
+        return this;
+    }
+
+    /// <summary>
+    /// Change objects later, several in one call, as <see cref="ModifyQueuedBatch(string, int, BatchRuleHandler{T})"/>,
+    /// with the rule named after the handler method: <c>Classify</c> gives <c>classify</c>.
+    /// </summary>
+    /// <param name="batchSize">The most objects one call is given: 1 to <see cref="Rule.MaxBatchSize"/>.</param>
+    /// <param name="handler">A method: <c>Classify</c> or <c>handlers.Classify</c>. A lambda has no name, so give one with the other overload.</param>
+    /// <param name="handlerExpression">Filled in by the compiler with the source text of <paramref name="handler"/>.</param>
+    public RuleBuilder<T> ModifyQueuedBatch(int batchSize, BatchRuleHandler<T> handler,
+        [CallerArgumentExpression(nameof(handler))] string? handlerExpression = null)
+        => ModifyQueuedBatch(RuleQueueNames.RuleNameFromExpression(handlerExpression, nameof(ModifyQueuedBatch)), batchSize, handler);
 
     /// <summary>
     /// Keep other objects in step with this one: a view, a set of links, anything that can be
@@ -1134,13 +1231,21 @@ internal sealed class QueuedRule
 
     /// <summary>
     /// The most objects one run of the rule takes at once, from its own queue; 1 for one at a
-    /// time. Only the <c>embed</c> rule (<see cref="Rule.EmbedVectors"/>) is run in batches: one
-    /// call to the embedding generator and one write for all of them.
+    /// time. A batch rule (<see cref="InvokeBatch"/>) is given them in one call; the <c>embed</c>
+    /// rule (<see cref="Rule.EmbedVectors"/>) embeds them in one call to the embedding generator.
     /// </summary>
     public int BatchSize { get; set; } = 1;
 
+    /// <summary>
+    /// For a batch rule (<c>DoQueuedBatch</c>, <c>ModifyQueuedBatch</c>): calls the handler for
+    /// several objects, each with its run's context, and gives back, in the same order, what each
+    /// was failed with (null for those that were not). Null for every other rule.
+    /// <see cref="Invoke"/> calls it for one object.
+    /// </summary>
+    public Func<IReadOnlyList<(object Item, RuleContext Context)>, CancellationToken, Task<Exception?[]>>? InvokeBatch { get; set; }
+
     /// <summary>Whether the rule's work has a queue of its own, apart from the other rules of its type.</summary>
-    public bool OwnQueue => Priority != RulePriority.Normal || MaxConcurrency != null || BatchSize > 1;
+    public bool OwnQueue => Priority != RulePriority.Normal || MaxConcurrency != null || BatchSize > 1 || InvokeBatch != null;
 }
 
 
