@@ -415,6 +415,47 @@ public abstract class BatchRuleTestBase : LottaTestBase
     }
 
     [Fact]
+    public async Task ModifyQueuedBatch_ADrainCancelledDuringTheWriteBack_CountsNoFailureForAnyOfTheBatch()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var drainCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var db = await CreateDbAsync(opts =>
+        {
+            OneAtATime(opts, maxAttempts: 1);   // a counted failure would be set aside
+            // Runs in the batch's write of alice's copy: the drain is cancelled there, after the handler returned.
+            opts.Rules.When<Actor>().Modify((actor, _, token) =>
+            {
+                if (actor.DisplayName == "described")
+                {
+                    drainCts.Cancel();
+                    token.ThrowIfCancellationRequested();
+                }
+                return Task.CompletedTask;
+            });
+            opts.Rules.When<Actor>(a => Changed(a.Counter)).ModifyQueuedBatch("describe", 10, (batch, _) =>
+            {
+                foreach (var item in batch)
+                {
+                    if (item.Item.Username == "bob")
+                        item.Fail(new InvalidOperationException("the model gave no answer for bob"));
+                    else
+                        item.Item.DisplayName = "described";
+                }
+                return Task.CompletedTask;
+            });
+        }, cancellationToken: ct);
+        await SaveActorsAsync(db, ct, "alice", "bob");
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => db.DrainAsync(cancellationToken: drainCts.Token).WaitAsync(TimeSpan.FromSeconds(20), ct));
+
+        // The batch was interrupted: bob's failure is not counted, and both are run again.
+        var rule = await RuleOf(db, "describe", ct);
+        Assert.Equal(0, rule.Poisoned);
+        Assert.Equal(2, await WaitingOf<Actor>(db, ct));
+        Assert.Equal("", (await db.GetAsync<Actor>("alice", ct))!.DisplayName);
+    }
+
+    [Fact]
     public async Task ModifyQueuedBatch_WhenAnObjectWasSavedMeanwhile_EachIsWrittenAsARunForItAloneWouldWriteIt()
     {
         var ct = TestContext.Current.CancellationToken;

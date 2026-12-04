@@ -333,11 +333,14 @@ public partial class LottaDB
         }
         catch (Exception) when (stopping.IsCancellationRequested)
         {
-            // Closing, or a cancelled drain: no fault of the rule, and no run.
+            // Closing, or a cancelled drain: no fault of the rule, and no run. A failure the handler
+            // or a write gave an object before the stop goes with it, so no attempt is counted
+            // for a run that is to be done again.
             foreach (var item in work)
             {
                 item.State.Runs = 0;
                 item.State.Interrupted = true;
+                item.State.Failed.Remove(rule.Id);
             }
         }
         catch (Exception) when (token.IsCancellationRequested)
