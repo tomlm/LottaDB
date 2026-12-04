@@ -1547,6 +1547,8 @@ public abstract class QueuedRuleTestBase : LottaTestBase
     {
         var ct = TestContext.Current.CancellationToken;
         var ran = new List<string>();
+        // Not what an earlier run of this test left in the queues: its notes' work, never run, would be counted here.
+        await ClearRuleQueuesAsync("found", ct);
         // What an earlier run of the program left: work for actors, which still have a rule, and
         // for notes, which no longer have one.
         async Task LeaveAsync<T>(string key, string rule)

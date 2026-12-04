@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using Lotta.Internal;
 
 namespace Lotta.Tests;
 
@@ -54,6 +55,23 @@ public abstract class LottaTestBase : IDisposable
         if (reset)
             await db.ResetDatabaseAsync(cancellationToken);
         return db;
+    }
+
+    /// <summary>
+    /// Empties every rule queue of a database, its rules' own queues and the set-aside (poison)
+    /// queues included, as <see cref="LottaDB.ResetDatabaseAsync"/> does, without opening it. For a
+    /// test that leaves work in a database's queues before opening it by a fixed id: the catalog
+    /// name is the test class's, the same every run, so on storage that outlives a run (Azurite)
+    /// what an earlier run left is still there.
+    /// </summary>
+    protected async Task ClearRuleQueuesAsync(string databaseId, CancellationToken cancellationToken)
+    {
+        var queues = _catalog.GetQueueServiceClient()!;
+        var names = new List<string>();
+        await foreach (var queue in queues.GetQueuesAsync(prefix: RuleQueueNames.DatabasePrefix(_catalog.Name, databaseId), cancellationToken: cancellationToken))
+            names.Add(queue.Name);
+        foreach (var name in names)
+            await queues.GetQueueClient(name).ClearMessagesAsync(cancellationToken);
     }
 
     /// <summary>

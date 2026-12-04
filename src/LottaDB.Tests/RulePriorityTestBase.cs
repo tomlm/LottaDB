@@ -180,6 +180,8 @@ public abstract class RulePriorityTestBase : LottaTestBase
     {
         var ct = TestContext.Current.CancellationToken;
         var ran = new List<string>();
+        // Not what an earlier run of this test left in the queues: it would be counted and run here.
+        await ClearRuleQueuesAsync("foundlow", ct);
         // What an earlier run of the program left: work for the low-priority rule, in its own queue, and for the other rule.
         var queues = Catalog.GetQueueServiceClient()!;
         async Task LeaveAsync<T>(string key, string rule, bool own)
@@ -221,6 +223,8 @@ public abstract class RulePriorityTestBase : LottaTestBase
     {
         var ct = TestContext.Current.CancellationToken;
         var ran = new List<string>();
+        // Not what an earlier run of this test left in the queues: its set-aside work would count here.
+        await ClearRuleQueuesAsync("movedlow", ct);
         // Left in the type's shared queue by a run of the program in which "describe" had no options:
         // one message for it alone, with a failure counted, and one for it and "people" together.
         var queues = Catalog.GetQueueServiceClient()!;
