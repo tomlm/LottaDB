@@ -19,7 +19,7 @@ public partial class LottaDB
 {
     /// <summary>The queue of one concrete object type, with the queue its failed work is set aside in.</summary>
     private sealed class TypeQueue(string typeName, Type? type, QueueClient queue, QueueClient poison, QueuedRule[] rules,
-        string? rule = null, RulePriority priority = RulePriority.Normal, int? limit = null)
+        string? rule = null, RulePriority priority = RulePriority.Normal, RuleGate? gate = null)
     {
         /// <summary>For a queue of one rule (one with a priority or a limit of its own), that rule's identity; null for the type's shared queue.</summary>
         public string? Rule { get; } = rule;
@@ -27,27 +27,13 @@ public partial class LottaDB
         /// <summary>Which queues are read first: higher before lower, the same in turn.</summary>
         public RulePriority Priority { get; } = priority;
 
-        /// <summary>The most messages of this queue run at once in this process; null for no limit of its own.</summary>
-        public int? Limit { get; } = limit;
+        /// <summary>The most messages of this queue's rule run at once in this process; null for no limit of its own.</summary>
+        public int? Limit => gate?.Limit;
 
-        private int _running;
+        /// <summary>Takes a place to run one message, if the rule's limit leaves one; <see cref="Leave"/> gives it back.</summary>
+        public bool TryEnter() => gate?.TryEnter() ?? true;
 
-        /// <summary>Takes a place to run one message, if the queue's limit leaves one; <see cref="Leave"/> gives it back.</summary>
-        public bool TryEnter()
-        {
-            if (Limit is not { } most)
-                return true;
-            if (Interlocked.Increment(ref _running) <= most)
-                return true;
-            Interlocked.Decrement(ref _running);
-            return false;
-        }
-
-        public void Leave()
-        {
-            if (Limit != null)
-                Interlocked.Decrement(ref _running);
-        }
+        public void Leave() => gate?.Leave();
 
         /// <summary>The full name of the type, as the queue records it.</summary>
         public string TypeName { get; } = typeName;
@@ -146,6 +132,34 @@ public partial class LottaDB
     private readonly object _typeQueuesLock = new();
     /// <summary>Every known queue, orphaned ones included, highest priority first. Replaced, never changed, when one is added.</summary>
     private volatile TypeQueue[] _typeQueues = [];
+
+    /// <summary>
+    /// The places to run a limited rule's messages, shared by every queue of the rule. A rule on a base type has a queue
+    /// for each concrete type it covers (a queue holds one type), and its limit is the rule's, across them all: a rule
+    /// run one at a time is one at a time whatever the type of what it runs on.
+    /// </summary>
+    private sealed class RuleGate(int limit)
+    {
+        private int _running;
+
+        public int Limit { get; } = limit;
+
+        public bool TryEnter()
+        {
+            if (Interlocked.Increment(ref _running) <= Limit)
+                return true;
+            Interlocked.Decrement(ref _running);
+            return false;
+        }
+
+        public void Leave() => Interlocked.Decrement(ref _running);
+    }
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, RuleGate> _ruleGates = new(StringComparer.Ordinal);
+
+    /// <summary>The gate of a rule with a limit of its own, one for all its queues; null for no limit.</summary>
+    private RuleGate? GateOf(string? rule, int? limit) =>
+        rule is null || limit is not { } most ? null : _ruleGates.GetOrAdd(rule, _ => new RuleGate(most));
     private int _nextQueue;
 
     /// <summary>Per object key, the end of the last run started for it: the next run for the key waits for it.</summary>
@@ -297,7 +311,7 @@ public partial class LottaDB
             // neither any more (or is gone), its waiting work is still run, with neither.
             var rules = type == null ? [] : QueuedRulesFor(type);
             var own = ruleId == null ? null : rules.FirstOrDefault(r => r.Id == ruleId && r.OwnQueue);
-            AddTypeQueue(new TypeQueue(typeName ?? name, type, queue, poison, rules, ruleId, own?.Priority ?? RulePriority.Normal, own?.MaxConcurrency));
+            AddTypeQueue(new TypeQueue(typeName ?? name, type, queue, poison, rules, ruleId, own?.Priority ?? RulePriority.Normal, GateOf(ruleId, own?.MaxConcurrency)));
         }
     }
 
@@ -354,7 +368,7 @@ public partial class LottaDB
         await queue.CreateIfNotExistsAsync(about, cancellationToken).ConfigureAwait(false);
         await poison.CreateIfNotExistsAsync(about, cancellationToken).ConfigureAwait(false);
         // Every queue of a type knows all the type's rules: a message names its rules, and one naming a rule renamed since runs them all.
-        return AddTypeQueue(new TypeQueue(typeName, type, queue, poison, QueuedRulesFor(type), rule?.Id, rule?.Priority ?? RulePriority.Normal, rule?.MaxConcurrency));
+        return AddTypeQueue(new TypeQueue(typeName, type, queue, poison, QueuedRulesFor(type), rule?.Id, rule?.Priority ?? RulePriority.Normal, GateOf(rule?.Id, rule?.MaxConcurrency)));
     }
 
     /// <summary>
