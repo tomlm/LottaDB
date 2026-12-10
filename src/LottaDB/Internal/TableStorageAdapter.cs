@@ -221,10 +221,21 @@ internal class TableStorageAdapter
         var obj = DeserializeEntity(entity);
         if (obj is T typed) return typed;
         if (obj != null) return null;
-        // Fallback: try deserializing as T directly
+        // Fallback: its stored type resolves to nothing loaded (renamed or removed since it was written), so it is
+        // read as T directly; for T = object, as the JsonElement of its JSON. It keeps what a row read as its own type
+        // keeps: its key, ETag, schema (the stored name, not T's) and JSON, so a row of a type that is gone can still
+        // be told apart and read as it was stored.
         var bytes = entity.GetObjectBytes();
         if (bytes.Length == 0) return null;
-        return JsonSerializer.Deserialize<T>(bytes);
+        var result = JsonSerializer.Deserialize<T>(bytes);
+        if (result != null)
+        {
+            result.SetKey(DecodeKey(entity.RowKey));
+            result.SetETag(entity.ETag.ToString());
+            result.SetSchema(entity.GetString(StorageFields.Schema) ?? typeof(T).Name);
+            result.SetJson(Encoding.UTF8.GetString(bytes));
+        }
+        return result;
     }
 
     private string GetODataQuery<T>(Expression<Func<T, bool>>? predicate = null) where T : class, new()
