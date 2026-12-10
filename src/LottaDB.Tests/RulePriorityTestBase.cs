@@ -121,6 +121,39 @@ public abstract class RulePriorityTestBase : LottaTestBase
     }
 
     [Fact]
+    public async Task ARuleOnABaseType_WithALimit_KeepsItAcrossItsTypes_ThoughEachHasAQueue()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var running = 0;
+        var peak = 0;
+        var ran = new ConcurrentQueue<string>();
+        var db = await CreateDbAsync(opts =>
+        {
+            opts.QueueMode = QueueMode.Manual;
+            opts.MaxConcurrency = 4;
+            // One at a time, as a rule that files or merges must be: whatever the concrete type of what it runs on.
+            opts.Rules.When<BaseEntity>().DoQueued("file", async (entity, _, token) =>
+            {
+                var now = Interlocked.Increment(ref running);
+                int seen;
+                while ((seen = Volatile.Read(ref peak)) < now && Interlocked.CompareExchange(ref peak, now, seen) != seen) { }
+                await Task.Delay(100, token);
+                Interlocked.Decrement(ref running);
+                ran.Enqueue(entity.Id);
+            }, new QueuedRuleOptions { MaxConcurrency = 1 });
+        }, cancellationToken: ct);
+
+        await db.SaveAsync(new Person { Id = "p1", Name = "Pat" }, ct);
+        await db.SaveAsync(new Person { Id = "p2", Name = "Sam" }, ct);
+        await db.SaveAsync(new Employee { Id = "e1", Name = "Eve", Department = "Ops" }, ct);
+        await db.SaveAsync(new Employee { Id = "e2", Name = "Ed", Department = "Ops" }, ct);
+
+        Assert.Equal(4, await db.DrainAsync(cancellationToken: ct));
+        Assert.Equal(4, ran.Count);
+        Assert.Equal(1, peak);
+    }
+
+    [Fact]
     public async Task SetAsideWorkOfALowPriorityRule_IsRetriedFromItsOwnQueue()
     {
         var ct = TestContext.Current.CancellationToken;
