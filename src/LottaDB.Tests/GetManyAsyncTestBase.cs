@@ -254,5 +254,55 @@ public abstract class GetManyAsyncTestBase : LottaTestBase
         Assert.Equal(50.0, photo.FocalLength);
         Assert.Equal(new DateTime(2025, 6, 15, 10, 30, 0, DateTimeKind.Utc), photo.DateTaken);
     }
+
+    /// <summary>Rewrites a stored row's type to one no assembly has: the row of a type renamed or removed since.</summary>
+    private async Task MakeTypeGoneAsync(string key, CancellationToken ct)
+    {
+        var table = Catalog.GetTableClient();
+        var rowKey = TableStorageAdapter.EncodeKey(key);
+        var entity = await table.QueryAsync<Azure.Data.Tables.TableEntity>(e => e.RowKey == rowKey, cancellationToken: ct).SingleAsync(ct);
+        entity[StorageFields.Type] = "Gone.Model.Note";
+        await table.UpdateEntityAsync(entity, Azure.ETag.All, Azure.Data.Tables.TableUpdateMode.Replace, ct);
+    }
+
+    [Fact]
+    public async Task GetManyAsync_Untyped_RowOfAGoneType_KeepsItsSchemaKeyAndJson()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var db = await CreateDbAsync(cancellationToken: ct);
+        await db.SaveAsync(new Note { NoteId = "gone/n1", AuthorId = "alice", Content = "Hello" }, ct);
+        await db.SaveAsync(new Actor { Domain = "bulk.test", Username = "bob" }, ct);
+        await MakeTypeGoneAsync("gone/n1", ct);
+
+        var all = await db.GetManyAsync(ct).ToListAsync(ct);
+
+        // The gone one: its JSON as stored, with its key and its stored schema (not "JsonElement").
+        var gone = Assert.Single(all, o => o is System.Text.Json.JsonElement);
+        Assert.Equal("gone/n1", gone.GetKey());
+        Assert.Equal(nameof(Note), gone.GetSchema());
+        Assert.NotNull(gone.GetETag());
+        var json = System.Text.Json.JsonDocument.Parse(gone.GetJson()!).RootElement;
+        Assert.Equal("Hello", json.GetProperty(nameof(Note.Content)).GetString());
+        // The other is read as its own type, as before.
+        var actor = Assert.IsType<Actor>(Assert.Single(all, o => o is not System.Text.Json.JsonElement));
+        Assert.Equal("bob", actor.Username);
+        Assert.Equal(nameof(Actor), actor.GetSchema());
+    }
+
+    [Fact]
+    public async Task GetAsync_Untyped_RowOfAGoneType_KeepsItsSchemaKeyAndJson()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var db = await CreateDbAsync(cancellationToken: ct);
+        await db.SaveAsync(new Note { NoteId = "n2", AuthorId = "alice", Content = "Kept" }, ct);
+        await MakeTypeGoneAsync("n2", ct);
+
+        var gone = await db.GetAsync("n2", ct);
+
+        Assert.IsType<System.Text.Json.JsonElement>(gone);
+        Assert.Equal("n2", gone!.GetKey());
+        Assert.Equal(nameof(Note), gone.GetSchema());
+        Assert.Contains("\"Kept\"", gone.GetJson());
+    }
 }
 
