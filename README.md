@@ -96,6 +96,7 @@ public class Note
 | `[Queryable(Facet = true)]` | Also makes the property's values countable with `.Facets(...)`. |
 | `[NotQueryable]` | Excludes a property from automatic indexing (useful for large strings). |
 | `[DefaultSearch]` | (class-level) Sets the default property for free-text queries. |
+| `[NotSearchable]` | (class-level) Stores the type in the table only, never in the search index: for logs and records read back by key or `GetManyAsync`, never searched. Its writes take no index writer or write lock, a rebuild passes it by, and `Search<T>` throws for it. Fluent: `Store<T>(s => s.Searchable(false))`. |
 
 ## Facets and Joins
 

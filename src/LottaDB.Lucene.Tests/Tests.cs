@@ -22,6 +22,7 @@ public class Lucene_BlobTests : BlobTestBase { public Lucene_BlobTests() : base(
 public class Lucene_BuilderTests : BuilderTestBase { public Lucene_BuilderTests() : base(Tests.Configure) { } }
 public class Lucene_CascadingViewTests : CascadingViewTestBase { public Lucene_CascadingViewTests() : base(Tests.Configure) { } }
 public class Lucene_ChangeAsyncTests : ChangeAsyncTestBase { public Lucene_ChangeAsyncTests() : base(Tests.Configure) { } }
+public class Lucene_NotSearchableTests : NotSearchableTestBase { public Lucene_NotSearchableTests() : base(Tests.Configure) { } }
 public class Lucene_CoverageTests : CoverageTestBase { public Lucene_CoverageTests() : base(Tests.Configure) { } }
 public class Lucene_CreateViewTests : CreateViewTestBase { public Lucene_CreateViewTests() : base(Tests.Configure) { } }
 public class Lucene_CrudTests : CrudTestBase { public Lucene_CrudTests() : base(Tests.Configure) { } }
@@ -59,6 +60,7 @@ public class Lucene_QueuedRulePumpTests : QueuedRulePumpTestBase { public Lucene
 
 public class LuceneFileSystem_CrudTests : CrudTestBase { public LuceneFileSystem_CrudTests() : base(Tests.ConfigureFileSystem) { } }
 public class LuceneFileSystem_ChangeAsyncTests : ChangeAsyncTestBase { public LuceneFileSystem_ChangeAsyncTests() : base(Tests.ConfigureFileSystem) { } }
+public class LuceneFileSystem_NotSearchableTests : NotSearchableTestBase { public LuceneFileSystem_NotSearchableTests() : base(Tests.ConfigureFileSystem) { } }
 public class LuceneFileSystem_BatchTests : BatchTestBase { public LuceneFileSystem_BatchTests() : base(Tests.ConfigureFileSystem) { } }
 public class LuceneFileSystem_DatabaseLifecycleTests : DatabaseLifecycleTestBase { public LuceneFileSystem_DatabaseLifecycleTests() : base(Tests.ConfigureFileSystem) { } }
 public class LuceneFileSystem_DatabaseIsolationTests : DatabaseIsolationTestBase { public LuceneFileSystem_DatabaseIsolationTests() : base(Tests.ConfigureFileSystem) { } }

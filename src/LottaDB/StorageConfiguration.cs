@@ -12,6 +12,7 @@ public class StorageConfiguration<T> : IStorageConfiguration<T> where T : class,
     internal List<LambdaExpression> IgnoredProperties { get; } = new();
     internal LambdaExpression? DefaultSearchExpression { get; private set; }
     internal bool IsAutoQueryableDisabled { get; private set; }
+    internal bool IsSearchableDisabled { get; private set; }
 
     public IStorageConfiguration<T> SetKey(Expression<Func<T, string>> resolver)
     {
@@ -60,6 +61,12 @@ public class StorageConfiguration<T> : IStorageConfiguration<T> where T : class,
     public IStorageConfiguration<T> AutoQueryable(bool enabled = true)
     {
         IsAutoQueryableDisabled = !enabled;
+        return this;
+    }
+
+    public IStorageConfiguration<T> Searchable(bool enabled = true)
+    {
+        IsSearchableDisabled = !enabled;
         return this;
     }
 }
