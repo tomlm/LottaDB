@@ -17,6 +17,7 @@ public class Memory_BlobTests : BlobTestBase { public Memory_BlobTests() : base(
 public class Memory_BuilderTests : BuilderTestBase { public Memory_BuilderTests() : base(Tests.Configure) { } }
 public class Memory_CascadingViewTests : CascadingViewTestBase { public Memory_CascadingViewTests() : base(Tests.Configure) { } }
 public class Memory_ChangeAsyncTests : ChangeAsyncTestBase { public Memory_ChangeAsyncTests() : base(Tests.Configure) { } }
+public class Memory_NotSearchableTests : NotSearchableTestBase { public Memory_NotSearchableTests() : base(Tests.Configure) { } }
 public class Memory_CoverageTests : CoverageTestBase { public Memory_CoverageTests() : base(Tests.Configure) { } }
 public class Memory_CreateViewTests : CreateViewTestBase { public Memory_CreateViewTests() : base(Tests.Configure) { } }
 public class Memory_CrudTests : CrudTestBase { public Memory_CrudTests() : base(Tests.Configure) { } }

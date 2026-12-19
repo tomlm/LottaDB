@@ -153,6 +153,7 @@ public partial class LottaDB : IDisposable
         }
 
         InitializeMetadata();
+        _notSearchableTypeNames = _metadata.Values.Where(m => !m.IsSearchable).Select(m => m.Type.FullName!).ToHashSet(StringComparer.Ordinal);
         InitializeMappers();
         InitializeHandlers();
         InitializeLuceneHandlers();
@@ -364,6 +365,28 @@ public partial class LottaDB : IDisposable
         return new WriterLease(this);
     }
 
+    // Whether objects of a type (or of a type stored as it) may be written to the index: false only when it, and every
+    // registered type it covers, is stored only (not searchable). An unregistered type (JsonDocument) is indexed.
+    private readonly ConcurrentDictionary<Type, bool> _indexes = new();
+
+    internal bool Indexes(Type type) => _indexes.GetOrAdd(type, t =>
+        !_metadata.TryGetValue(t, out var meta) || meta.IsSearchable || _metadata.Values.Any(m => m.IsSearchable && t.IsAssignableFrom(m.Type)));
+
+    /// <summary>
+    /// A write lease for writing objects of <paramref name="type"/>: none needed for a type stored only, whose writes
+    /// never touch the index, so they take no index writer and no cross-process write lock. Read-only still refuses.
+    /// </summary>
+    private ValueTask<WriterLease> AcquireWriterForAsync(Type type, CancellationToken cancellationToken)
+    {
+        if (Indexes(type))
+            return AcquireWriterAsync(cancellationToken);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_config.ReadOnly)
+            throw new InvalidOperationException(
+                $"Database '{_databaseId}' was opened read-only (ILottaConfiguration.ReadOnly). Writes are not permitted.");
+        return ValueTask.FromResult(new WriterLease(null));
+    }
+
     /// <summary>
     /// Commit pending changes, close the IndexWriter and release the cross-process write lock.
     /// Waits for in-flight writes to drain, holding the gate so no new lease can appear.
@@ -449,7 +472,8 @@ public partial class LottaDB : IDisposable
     {
         var method = typeof(LottaDB).GetMethod(nameof(WarmUpMapper),
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
-        foreach (var type in _metadata.Keys)
+        // A type stored only (not searchable) has no mapper: nothing of it is ever indexed.
+        foreach (var type in _metadata.Values.Where(m => m.IsSearchable).Select(m => m.Type))
             method.MakeGenericMethod(type).Invoke(this, null);
     }
 
@@ -542,7 +566,7 @@ public partial class LottaDB : IDisposable
     {
         var method = typeof(LottaDB).GetMethod(nameof(RegisterLuceneHandler),
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
-        foreach (var type in _metadata.Keys)
+        foreach (var type in _metadata.Values.Where(m => m.IsSearchable).Select(m => m.Type))
             method.MakeGenericMethod(type).Invoke(this, null);
     }
 
@@ -677,6 +701,8 @@ public partial class LottaDB : IDisposable
     {
         var typeName = tableEntity.GetString(Internal.StorageFields.Type);
         if (typeName == null) return null;
+        // A type stored only is never indexed: passed by before its row is read.
+        if (_notSearchableTypeNames.Contains(typeName)) return null;
 
         var document = new Document();
 
@@ -696,12 +722,15 @@ public partial class LottaDB : IDisposable
         {
             // Typed entity — deserialize via the standard path
             var entity = TableStorageAdapter.DeserializeEntity(tableEntity);
-            if (entity == null || !_metadata.ContainsKey(entity.GetType())) return null;
+            if (entity == null || !_metadata.TryGetValue(entity.GetType(), out var entityMeta) || !entityMeta.IsSearchable) return null;
             var mapper = GetMapper(entity.GetType());
             mapper.ToDocument(entity, document);
         }
         return document;
     }
+
+    // The stored type names (Type column) of the types stored only, for a rebuild to pass their rows by.
+    private HashSet<string> _notSearchableTypeNames = new(StringComparer.Ordinal);
 
     internal TypeMetadata GetMeta(Type type)
     {
@@ -765,8 +794,8 @@ public partial class LottaDB : IDisposable
 
         // Writer lease first: acquiring the cross-process write lock before the table write
         // means a lock failure leaves nothing half-written, and serializes the
-        // [table write -> lucene index] sequence across processes.
-        using var writerLease = await AcquireWriterAsync(cancellationToken);
+        // [table write -> lucene index] sequence across processes. A type stored only needs none.
+        using var writerLease = await AcquireWriterForAsync(entity.GetType(), cancellationToken);
 
         // Per-key lock: table write + Lucene handler are atomic for this key
         using var keyLock = await AcquireLockAsync(key, cancellationToken);
@@ -887,7 +916,7 @@ public partial class LottaDB : IDisposable
         var meta = GetMeta<T>();
         var key = meta.GetKey(entity);
 
-        using var writerLease = await AcquireWriterAsync(cancellationToken);
+        using var writerLease = await AcquireWriterForAsync(entity.GetType(), cancellationToken);
         using var keyLock = await AcquireLockAsync(key, cancellationToken);
         {
             // For Materialize rules: what the object produced, which goes with it.
@@ -1004,8 +1033,8 @@ public partial class LottaDB : IDisposable
 
         // One lease for the whole retry loop. The 412 retries come from in-process writers,
         // which the cross-process lock does not exclude, so they remain necessary — but
-        // re-acquiring the writer on every attempt would be pure thrash.
-        using var writerLease = await AcquireWriterAsync(cancellationToken);
+        // re-acquiring the writer on every attempt would be pure thrash. A type stored only needs none.
+        using var writerLease = await AcquireWriterForAsync(typeof(T), cancellationToken);
 
         for (int attempt = 0; attempt < maxAttempts; attempt++)
         {
@@ -1137,6 +1166,10 @@ public partial class LottaDB : IDisposable
     /// <param name="query">Optional Lucene query string to pre-filter results.</param>
     public IQueryable<T> Search<T>(string? query = null) where T : class, new()
     {
+        if (typeof(T) != typeof(object) && !Indexes(typeof(T)))
+            throw new InvalidOperationException(
+                $"{typeof(T).Name} is not searchable ([NotSearchable] or Searchable(false)): read it with GetAsync or GetManyAsync.");
+
         // A read-only replica can open before the writer has ever created the index.
         if (!IndexAvailable())
             return Enumerable.Empty<T>().AsQueryable();
@@ -2137,8 +2170,8 @@ public partial class LottaDB : IDisposable
         // still be the one it was loaded under, which is not where it is now stored.
         var pendingEntityKeys = new List<string>();
 
-        // One lease covering every batch flush.
-        using var writerLease = await AcquireWriterAsync(cancellationToken);
+        // One lease covering every batch flush; none for a type stored only.
+        using var writerLease = await AcquireWriterForAsync(typeof(T), cancellationToken);
 
         try
         {
@@ -2254,7 +2287,7 @@ public partial class LottaDB : IDisposable
     /// <returns>An <see cref="ObjectResult"/> containing all deletions and any handler errors.</returns>
     public async Task<ObjectResult> DeleteManyAsync<T>(IEnumerable<T> entities, CancellationToken cancellationToken = default) where T : class
     {
-        return await DeleteManyAsyncCore(Items(), cancellationToken);
+        return await DeleteManyAsyncCore(Items(), typeof(T), cancellationToken);
 
         async IAsyncEnumerable<(object?, Type?, string)> Items()
         {
@@ -2279,7 +2312,7 @@ public partial class LottaDB : IDisposable
     public async Task<ObjectResult> DeleteManyAsync(IEnumerable<string> keys, CancellationToken cancellationToken = default)
     {
         return await DeleteManyAsyncCore(_tableAdapter.GetManyAsync(_lottaCatalog.Name, keys, cancellationToken: cancellationToken)
-            .Select(e => GetDeleteTruple(e)), cancellationToken);
+            .Select(e => GetDeleteTruple(e)), allOf: null, cancellationToken);
     }
 
     private (object?, Type?, string) GetDeleteTruple(object e)
@@ -2288,7 +2321,8 @@ public partial class LottaDB : IDisposable
     }
 
 
-    private async Task<ObjectResult> DeleteManyAsyncCore(IAsyncEnumerable<(object? entity, Type? type, string key)> items, CancellationToken cancellationToken = default)
+    /// <param name="allOf">What every object deleted is (so none needs the index writer when it is stored only); null for any.</param>
+    private async Task<ObjectResult> DeleteManyAsyncCore(IAsyncEnumerable<(object? entity, Type? type, string key)> items, Type? allOf, CancellationToken cancellationToken = default)
     {
         var allChanges = new List<ObjectChange>();
         var allErrors = new List<Exception>();
@@ -2297,7 +2331,7 @@ public partial class LottaDB : IDisposable
         var pendingEntities = new List<(object? entity, Type? type, string key)>();
 
         // One lease covering every batch flush.
-        using var writerLease = await AcquireWriterAsync(cancellationToken);
+        using var writerLease = allOf is null ? await AcquireWriterAsync(cancellationToken) : await AcquireWriterForAsync(allOf, cancellationToken);
 
         try
         {

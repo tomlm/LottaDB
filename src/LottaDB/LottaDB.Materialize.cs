@@ -346,7 +346,7 @@ public partial class LottaDB
         if (changed.Count > 0)
             Note(await SaveManyAsync(changed, cancellationToken).ConfigureAwait(false));
         if (deletes.Count > 0)
-            Note(await DeleteManyAsyncCore(deletes.ToAsyncEnumerable(), cancellationToken).ConfigureAwait(false));
+            Note(await DeleteManyAsyncCore(deletes.ToAsyncEnumerable(), allOf: null, cancellationToken).ConfigureAwait(false));
 
         if (failures.Count > 0)
             throw new AggregateException("What the rules produce was written, but rules of the objects written failed.", failures);

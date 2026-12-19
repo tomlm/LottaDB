@@ -25,6 +25,7 @@ public class FileSystem_BlobTests : BlobTestBase { public FileSystem_BlobTests()
 public class FileSystem_BuilderTests : BuilderTestBase { public FileSystem_BuilderTests() : base(Tests.Configure) { } }
 public class FileSystem_CascadingViewTests : CascadingViewTestBase { public FileSystem_CascadingViewTests() : base(Tests.Configure) { } }
 public class FileSystem_ChangeAsyncTests : ChangeAsyncTestBase { public FileSystem_ChangeAsyncTests() : base(Tests.Configure) { } }
+public class FileSystem_NotSearchableTests : NotSearchableTestBase { public FileSystem_NotSearchableTests() : base(Tests.Configure) { } }
 public class FileSystem_CoverageTests : CoverageTestBase { public FileSystem_CoverageTests() : base(Tests.Configure) { } }
 public class FileSystem_CreateViewTests : CreateViewTestBase { public FileSystem_CreateViewTests() : base(Tests.Configure) { } }
 public class FileSystem_CrudTests : CrudTestBase { public FileSystem_CrudTests() : base(Tests.Configure) { } }

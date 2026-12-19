@@ -19,6 +19,7 @@ public class Azure_BlobTests : BlobTestBase { public Azure_BlobTests() : base(Te
 public class Azure_BuilderTests : BuilderTestBase { public Azure_BuilderTests() : base(Tests.Configure) { } }
 public class Azure_CascadingViewTests : CascadingViewTestBase { public Azure_CascadingViewTests() : base(Tests.Configure) { } }
 public class Azure_ChangeAsyncTests : ChangeAsyncTestBase { public Azure_ChangeAsyncTests() : base(Tests.Configure) { } }
+public class Azure_NotSearchableTests : NotSearchableTestBase { public Azure_NotSearchableTests() : base(Tests.Configure) { } }
 public class Azure_CoverageTests : CoverageTestBase { public Azure_CoverageTests() : base(Tests.Configure) { } }
 public class Azure_CreateViewTests : CreateViewTestBase { public Azure_CreateViewTests() : base(Tests.Configure) { } }
 public class Azure_CrudTests : CrudTestBase { public Azure_CrudTests() : base(Tests.Configure) { } }

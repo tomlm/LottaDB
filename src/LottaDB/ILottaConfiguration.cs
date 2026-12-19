@@ -188,6 +188,13 @@ public interface IStorageConfiguration<T> where T : class, new()
     /// Pass false to disable and only index explicitly configured properties.
     /// </summary>
     IStorageConfiguration<T> AutoQueryable(bool enabled = true);
+
+    /// <summary>
+    /// Whether the type is written to the search index (default: true). Pass false to store it in Table Storage only,
+    /// as <see cref="NotSearchableAttribute"/> does: no index writer or write lock to save it, no part in a rebuild or
+    /// the schema hash, and <see cref="LottaDB.Search{T}(string?)"/> throws for it.
+    /// </summary>
+    IStorageConfiguration<T> Searchable(bool enabled = true);
 }
 
 /// <summary>

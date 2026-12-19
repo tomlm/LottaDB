@@ -30,6 +30,12 @@ internal class TypeMetadata
     /// </summary>
     public PropertyInfo? ScoreProperty { get; set; }
 
+    /// <summary>
+    /// Whether objects of the type are written to the search index; false for one stored only
+    /// (<see cref="NotSearchableAttribute"/>, <c>Searchable(false)</c>), which has no indexed properties.
+    /// </summary>
+    public bool IsSearchable { get; set; } = true;
+
     public TypeMetadata(Type type)
     {
         Type = type;
@@ -51,6 +57,19 @@ internal class TypeMetadata
 
         ResolveQueryableProperties<T>(meta, fluentConfig);
         meta.ScoreProperty = ResolveScoreProperty(type);
+
+        if (type.GetCustomAttribute<NotSearchableAttribute>(inherit: false) != null || fluentConfig?.IsSearchableDisabled == true)
+        {
+            // Stored only: what would be indexed is not. Its table columns (tags) stay, for GetManyAsync's filters. A
+            // vector asked for has nowhere to be searched: said now, not found missing later.
+            if (meta.IndexedProperties.FirstOrDefault(p => p.IsVectorField) is { } vector)
+                throw new InvalidOperationException(
+                    $"{type.Name} is not searchable, so its property '{vector.Property.Name}' cannot be a vector field.");
+            meta.IsSearchable = false;
+            meta.IndexedProperties.Clear();
+            meta.DefaultSearchProperty = null;
+            meta.ScoreProperty = null;
+        }
 
         return meta;
     }
@@ -419,7 +438,11 @@ internal class TypeMetadata
     internal static string ComputeSchemaJson(IEnumerable<TypeMetadata> metadatas,
         IEnumerable<JsonMetadata>? dynamicSchemas = null)
     {
+        // A type stored only has no index: its fields never ask for a rebuild. Only that it is not searchable is
+        // hashed, so a type becoming searchable (or ceasing to be) rebuilds once.
+        var notSearchable = metadatas.Where(m => !m.IsSearchable).Select(m => m.Type.FullName).Order(StringComparer.Ordinal).ToList();
         var typedSchema = metadatas
+            .Where(m => m.IsSearchable)
             .OrderBy(m => m.Type.FullName)
             .Select(m => new
             {
@@ -476,8 +499,11 @@ internal class TypeMetadata
         // Bump this when the Lucene document format changes (e.g., adding new stored fields)
         // to force an index rebuild on upgrade even if schema definitions haven't changed.
         const int IndexFormatVersion = 3;
-        var combined = new { IndexFormatVersion, Typed = typedSchema, Dynamic = dynamicSchema };
-        var json = JsonSerializer.Serialize(combined, new JsonSerializerOptions { WriteIndented = false });
+        // Written only when there is one, so a database without such types hashes as before.
+        object combined = notSearchable.Count == 0
+            ? new { IndexFormatVersion, Typed = typedSchema, Dynamic = dynamicSchema }
+            : new { IndexFormatVersion, Typed = typedSchema, Dynamic = dynamicSchema, NotSearchable = notSearchable };
+        var json = JsonSerializer.Serialize(combined, combined.GetType(), new JsonSerializerOptions { WriteIndented = false });
         var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(json));
         return Convert.ToHexString(hash);
     }

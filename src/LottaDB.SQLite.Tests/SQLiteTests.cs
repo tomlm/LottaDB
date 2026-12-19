@@ -18,6 +18,7 @@ public class SQLite_BlobTests : BlobTestBase { public SQLite_BlobTests() : base(
 public class SQLite_BuilderTests : BuilderTestBase { public SQLite_BuilderTests() : base(Tests.Configure) { } }
 public class SQLite_CascadingViewTests : CascadingViewTestBase { public SQLite_CascadingViewTests() : base(Tests.Configure) { } }
 public class SQLite_ChangeAsyncTests : ChangeAsyncTestBase { public SQLite_ChangeAsyncTests() : base(Tests.Configure) { } }
+public class SQLite_NotSearchableTests : NotSearchableTestBase { public SQLite_NotSearchableTests() : base(Tests.Configure) { } }
 public class SQLite_CoverageTests : CoverageTestBase { public SQLite_CoverageTests() : base(Tests.Configure) { } }
 public class SQLite_CreateViewTests : CreateViewTestBase { public SQLite_CreateViewTests() : base(Tests.Configure) { } }
 public class SQLite_CrudTests : CrudTestBase { public SQLite_CrudTests() : base(Tests.Configure) { } }
