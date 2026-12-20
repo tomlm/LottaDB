@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>Lotta</RootNamespace>
     <Description>In-memory storage provider for LottaDB. Adds UseMemory() extension method for fast unit testing with no disk I/O.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
@@ -17,6 +17,7 @@
   <ItemGroup>
     <ProjectReference Include="..\LottaDB\LottaDB.csproj" />
     <PackageReference Include="Iciclecreek.Azure.Storage.Memory" Version="2.1.1" />
+    <PackageReference Include="System.Text.Json" Version="11.0.1" />
   </ItemGroup>
 
 </Project>

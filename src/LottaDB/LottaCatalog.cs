@@ -6,6 +6,7 @@ using Lotta.Internal;
 using Lucene.Net.Analysis;
 using Lucene.Net.Analysis.En;
 using Microsoft.Extensions.AI;
+using Patina;
 using System.Collections.Concurrent;
 using LuceneDirectory = Lucene.Net.Store.Directory;
 
@@ -20,14 +21,14 @@ namespace Lotta;
 public class LottaCatalog : IDisposable
 {
     /// <summary>The databases fully open: schemas loaded, any rebuild done, handlers started.</summary>
-    private readonly ConcurrentDictionary<string, LottaDB> _databases = new();
+    [Owns] private readonly ConcurrentDictionary<string, LottaDB> _databases = new();
     /// <summary>Opens in progress, shared by everyone asking for the same database meanwhile.</summary>
     private readonly ConcurrentDictionary<string, Task<LottaDB>> _opening = new();
     /// <summary>
     /// The token opens run under: the catalog's, cancelled when it is disposed, rather than that of
     /// whichever caller happened to start the open. Never disposed, so a second Dispose can still cancel it.
     /// </summary>
-    private readonly CancellationTokenSource _closing = new();
+    private readonly CancellationTokenSource _closing;
     /// <summary>
     /// Taken by an open to keep its database, and by <see cref="Dispose"/> and <see cref="DeleteAsync"/>
     /// to take the databases kept, so none is kept after they have looked.
@@ -161,6 +162,9 @@ public class LottaCatalog : IDisposable
     public LottaCatalog(string catalogName, string connectionString, Action<LottaCatalog>? configure = null)
     {
         Name = SanitizeName(catalogName);
+        var closing = new CancellationTokenSource();
+        Own.Forget(closing);
+        _closing = closing;
         connectionString ??= "UseDevelopmentStorage=true";
         this.UseAzure(connectionString);
         configure?.Invoke(this);
@@ -176,6 +180,9 @@ public class LottaCatalog : IDisposable
     public LottaCatalog(string catalogName, Action<LottaCatalog>? configure = null)
     {
         Name = SanitizeName(catalogName);
+        var closing = new CancellationTokenSource();
+        Own.Forget(closing);
+        _closing = closing;
 
         configure?.Invoke(this);
     }
@@ -447,9 +454,10 @@ public class LottaCatalog : IDisposable
     }
 
     /// <summary>
-    /// Remove a database's manifest entry. Called by <see cref="LottaDB.DeleteDatabaseAsync"/>.
+    /// Remove a database's manifest entry, and stop keeping <paramref name="db"/>. Called by
+    /// <see cref="LottaDB.DeleteDatabaseAsync"/>, which then owns the database and disposes it.
     /// </summary>
-    internal async Task RemoveDatabaseManifestAsync(string databaseId, CancellationToken cancellationToken = default)
+    internal async Task RemoveDatabaseManifestAsync(LottaDB db, string databaseId, CancellationToken cancellationToken = default)
     {
         var table = GetTableClient();
         try
@@ -460,7 +468,9 @@ public class LottaCatalog : IDisposable
         {
             // Already gone
         }
-        _databases.TryRemove(databaseId, out _);
+        // Only this instance: one opened again under the same id since stays kept. Not disposed
+        // here, mid-delete with its writer held: DeleteDatabaseAsync disposes it once it is done.
+        _databases.TryRemove(new KeyValuePair<string, LottaDB>(databaseId, db));
     }
 
     /// <summary>

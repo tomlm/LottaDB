@@ -1,4 +1,5 @@
 using System.IO.Pipelines;
+using Patina;
 
 namespace Lotta;
 
@@ -8,14 +9,18 @@ namespace Lotta;
 /// concurrently to the pipe for a second consumer (e.g. content parser).
 /// No full-file buffering is required — memory usage is bounded by the pipe's buffer size.
 /// On any failure, the pipe is completed with the exception so the reader doesn't hang.
+/// The source is borrowed: it is the caller's stream, and disposing the tee leaves it open.
+/// Disposing does not end the pipe either: a consumer may dispose the tee on failure (Azure.Core
+/// disposes the stream of a request that failed), and ending the pipe then would look like the end
+/// of the content. Whoever runs the tee ends it with <see cref="Complete"/>, with the error if any.
 /// </summary>
 internal sealed class TeeStream : Stream
 {
-    private readonly Stream _source;
+    [Borrowed] private readonly Stream _source;
     private readonly PipeWriter _pipeWriter;
     private bool _completed;
 
-    public TeeStream(Stream source, PipeWriter pipeWriter)
+    public TeeStream([Borrowed] Stream source, PipeWriter pipeWriter)
     {
         _source = source;
         _pipeWriter = pipeWriter;
@@ -80,7 +85,8 @@ internal sealed class TeeStream : Stream
         }
     }
 
-    private void Complete(Exception? exception = null)
+    /// <summary>Ends the reader's stream: at the end of the content, or with <paramref name="exception"/>. Only the first call counts.</summary>
+    internal void Complete(Exception? exception = null)
     {
         if (!_completed)
         {
@@ -94,13 +100,4 @@ internal sealed class TeeStream : Stream
     public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
     public override void SetLength(long value) => throw new NotSupportedException();
     public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-        {
-            Complete();
-        }
-        base.Dispose(disposing);
-    }
 }

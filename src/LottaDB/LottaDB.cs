@@ -9,6 +9,7 @@ using Lucene.Net.Linq;
 using Lucene.Net.Linq.Analysis;
 using Lucene.Net.Linq.Mapping;
 using Lucene.Net.Util;
+using Patina;
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Diagnostics;
@@ -1833,14 +1834,51 @@ public partial class LottaDB : IDisposable
 
         // TeeStream: blob upload and handler run concurrently, zero buffering
         var pipe = new Pipe();
-        var teeStream = new TeeStream(content, pipe.Writer);
+        using var teeStream = new TeeStream(content, pipe.Writer);
         var handlerStream = pipe.Reader.AsStream();
 
-        var uploadTask = blob.UploadAsync(teeStream, options, cancellationToken: cancellationToken);
-        var parseTask = handler(path, resolvedContentType, handlerStream, this, cancellationToken);
+        // Each side ends its half of the pipe when it finishes, however it finishes; otherwise one
+        // side stopping early leaves the other waiting on the pipe forever.
+        var uploadTask = UploadTeeAsync(blob, teeStream, options, cancellationToken);
+        var parseTask = ParseTeeAsync(handler, path, resolvedContentType, handlerStream, cancellationToken);
 
         await Task.WhenAll(uploadTask, parseTask);
         return await SaveBlobFileAsync(parseTask.Result, path, cancellationToken);
+    }
+
+    /// <summary>
+    /// Uploads what the tee reads, then ends the handler's stream: at the end of the content, or with
+    /// the upload's error when it stops early, so the handler is not left waiting for bytes that never come.
+    /// </summary>
+    private static async Task UploadTeeAsync(BlobClient blob, TeeStream teeStream, BlobUploadOptions options, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await blob.UploadAsync(teeStream, options, cancellationToken: cancellationToken);
+            teeStream.Complete();
+        }
+        catch (Exception e)
+        {
+            teeStream.Complete(e);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Runs the handler, then stops reading the pipe: when it fails or returns without reading to the
+    /// end, the upload's writes no longer wait for a reader that has gone.
+    /// </summary>
+    private async Task<BlobFile?> ParseTeeAsync(BlobUploadHandler handler,
+        string path, string contentType, [Owns] Stream handlerStream, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await handler(path, contentType, handlerStream, this, cancellationToken);
+        }
+        finally
+        {
+            await handlerStream.DisposeAsync();
+        }
     }
 
     /// <summary>
@@ -2135,7 +2173,7 @@ public partial class LottaDB : IDisposable
             // Remove the manifest while still holding the writer. Releasing first would open a
             // window where another process sees a live manifest, opens the database and writes
             // rows we have already deleted — which the manifest removal would then orphan.
-            await _lottaCatalog.RemoveDatabaseManifestAsync(_databaseId, cancellationToken);
+            await _lottaCatalog.RemoveDatabaseManifestAsync(this, _databaseId, cancellationToken);
         }
 
         StopAsyncHandlers();
@@ -2143,6 +2181,9 @@ public partial class LottaDB : IDisposable
 
         // Don't keep holding the cross-process write lock for a database we just deleted.
         await ReleaseWriteLockAsync(cancellationToken);
+
+        // The catalog no longer holds this database, so nothing else would release it.
+        Dispose();
     }
 
     // === Bulk operations ===

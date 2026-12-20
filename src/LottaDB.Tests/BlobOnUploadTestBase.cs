@@ -1,4 +1,8 @@
+using System.Net;
 using System.Runtime.CompilerServices;
+using Azure;
+using Azure.Core.Pipeline;
+using Azure.Storage.Blobs;
 
 namespace Lotta.Tests;
 
@@ -511,5 +515,57 @@ public abstract class BlobOnUploadTestBase : LottaTestBase
         using var reader = new StreamReader(stream);
         Assert.Equal("downloadable text", await reader.ReadToEndAsync(ct));
     }
-}
 
+    // === A failure on one side of the upload tee ends the other side: nothing waits forever ===
+
+    [Fact]
+    public async Task Blob_OnUpload_HandlerFailsWithoutReading_UploadFailsWithHandlerError()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var catalog = CreateCatalog();
+        var db = await catalog.GetDatabaseAsync("db1", config => config.OnUpload(
+            async (path, contentType, stream, database, token) =>
+            {
+                await Task.Yield();
+                throw new InvalidOperationException("handler rejects");
+            }), ct);
+
+        // Larger than the pipe's buffer: before, the upload blocked once it filled, with no reader left.
+        using var content = new MemoryStream(new byte[1024 * 1024]);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            db.UploadBlobAsync("big.bin", content, cancellationToken: ct).WaitAsync(TimeSpan.FromSeconds(10), ct));
+        Assert.Equal("handler rejects", ex.Message);
+    }
+
+    [Fact]
+    public async Task Blob_OnUpload_UploadFails_UploadErrorReturnedAndCallerStreamStaysOpen()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var catalog = CreateCatalog();
+        var options = new BlobClientOptions { Transport = new HttpClientTransport(new DroppingHandler()) };
+        options.Retry.MaxRetries = 0;
+        catalog.BlobServiceClientFactory = () => new BlobServiceClient(new Uri("http://127.0.0.1:10000/devstoreaccount1"), options);
+        var db = await catalog.GetDatabaseAsync("db1", config => config.OnUpload(), ct);
+
+        using var content = new MemoryStream(System.Text.Encoding.UTF8.GetBytes("hello"));
+
+        await Assert.ThrowsAsync<RequestFailedException>(() =>
+            db.UploadBlobAsync("a.txt", content, cancellationToken: ct).WaitAsync(TimeSpan.FromSeconds(10), ct));
+        Assert.True(content.CanRead, "The caller's stream is borrowed: a failed upload leaves it open.");
+    }
+
+    /// <summary>Accepts the container create; fails the blob PUT as a dropped connection does, without reading the body.</summary>
+    private sealed class DroppingHandler : HttpMessageHandler
+    {
+        protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
+            => SendAsync(request, cancellationToken).GetAwaiter().GetResult();
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.RequestUri!.Query.Contains("restype=container"))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Created));
+            throw new HttpRequestException("connection refused");
+        }
+    }
+}

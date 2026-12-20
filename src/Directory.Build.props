@@ -6,6 +6,11 @@
     <LangVersion>latest</LangVersion>
   </PropertyGroup>
 
+  <!-- Ownership analysis for every project. A development dependency: nothing of it reaches consumers. -->
+  <ItemGroup>
+    <PackageReference Include="Patina.NET" Version="4.0.0" PrivateAssets="all" />
+  </ItemGroup>
+
   <PropertyGroup Condition="'$(IsPackable)' != 'false'">
     <Company>Iciclecreek</Company>
     <Authors>Tom Laird-McConnell</Authors>

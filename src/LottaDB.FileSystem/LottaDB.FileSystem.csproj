@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>Lotta</RootNamespace>
     <Description>Filesystem storage provider for LottaDB. Adds UseFileSystem() extension method for local development with inspectable files on disk.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
@@ -17,6 +17,7 @@
   <ItemGroup>
     <ProjectReference Include="..\LottaDB\LottaDB.csproj" />
     <PackageReference Include="Iciclecreek.Azure.Storage.FileSystem" Version="2.1.1" />
+    <PackageReference Include="System.Text.Json" Version="11.0.1" />
   </ItemGroup>
 
 </Project>

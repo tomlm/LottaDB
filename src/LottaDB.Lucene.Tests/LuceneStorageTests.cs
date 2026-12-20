@@ -232,7 +232,11 @@ public class LuceneStorageTests
         var db = await OpenAsync(catalog);
         await db.UploadBlobAsync("a.txt", "original", cancellationToken: ct);
 
-        await Assert.ThrowsAsync<IOException>(() => db.UploadBlobAsync("a.txt", new FailingStream(), cancellationToken: ct));
+        await Assert.ThrowsAsync<IOException>(async () =>
+        {
+            using FailingStream content = new();
+            await db.UploadBlobAsync("a.txt", content, cancellationToken: ct);
+        });
 
         Assert.Equal("original", await db.DownloadBlobStringAsync("a.txt", ct));
         Assert.Equal(["a.txt"], await db.ListBlobsAsync(cancellationToken: ct));
