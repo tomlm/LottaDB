@@ -10,6 +10,9 @@ namespace Lotta;
 /// No full-file buffering is required — memory usage is bounded by the pipe's buffer size.
 /// On any failure, the pipe is completed with the exception so the reader doesn't hang.
 /// The source is borrowed: it is the caller's stream, and disposing the tee leaves it open.
+/// Disposing does not end the pipe either: a consumer may dispose the tee on failure (Azure.Core
+/// disposes the stream of a request that failed), and ending the pipe then would look like the end
+/// of the content. Whoever runs the tee ends it with <see cref="Complete"/>, with the error if any.
 /// </summary>
 internal sealed class TeeStream : Stream
 {
@@ -97,13 +100,4 @@ internal sealed class TeeStream : Stream
     public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
     public override void SetLength(long value) => throw new NotSupportedException();
     public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-        {
-            Complete();
-        }
-        base.Dispose(disposing);
-    }
 }
