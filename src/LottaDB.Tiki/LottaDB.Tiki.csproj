@@ -16,7 +16,7 @@
   <ItemGroup>
     <ProjectReference Include="../LottaDB/LottaDB.csproj" />
     <PackageReference Include="System.Text.Json" Version="11.0.1" />
-    <PackageReference Include="Tiki.Net" Version="1.1.0-rc001" />
+    <PackageReference Include="Tiki.Net" Version="1.1.0" />
   </ItemGroup>
 
 </Project>
