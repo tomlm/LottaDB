@@ -1,4 +1,5 @@
 using System.IO.Pipelines;
+using Patina;
 
 namespace Lotta;
 
@@ -8,14 +9,15 @@ namespace Lotta;
 /// concurrently to the pipe for a second consumer (e.g. content parser).
 /// No full-file buffering is required — memory usage is bounded by the pipe's buffer size.
 /// On any failure, the pipe is completed with the exception so the reader doesn't hang.
+/// The source is borrowed: it is the caller's stream, and disposing the tee leaves it open.
 /// </summary>
 internal sealed class TeeStream : Stream
 {
-    private readonly Stream _source;
+    [Borrowed] private readonly Stream _source;
     private readonly PipeWriter _pipeWriter;
     private bool _completed;
 
-    public TeeStream(Stream source, PipeWriter pipeWriter)
+    public TeeStream([Borrowed] Stream source, PipeWriter pipeWriter)
     {
         _source = source;
         _pipeWriter = pipeWriter;
@@ -80,7 +82,8 @@ internal sealed class TeeStream : Stream
         }
     }
 
-    private void Complete(Exception? exception = null)
+    /// <summary>Ends the reader's stream: at the end of the content, or with <paramref name="exception"/>. Only the first call counts.</summary>
+    internal void Complete(Exception? exception = null)
     {
         if (!_completed)
         {

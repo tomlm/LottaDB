@@ -1,3 +1,4 @@
+using Patina;
 using System.Linq.Expressions;
 using System.Text.Json;
 
@@ -8,10 +9,10 @@ namespace Lotta;
 /// </summary>
 /// <param name="path">Blob path relative to the database (e.g. "photos/vacation.jpg").</param>
 /// <param name="contentType">MIME type (explicit or detected from file extension).</param>
-/// <param name="content">A readable stream of the blob content.</param>
+/// <param name="content">A readable stream of the blob content. LottaDB ends it when the handler returns; the handler only reads it, and does not dispose it.</param>
 /// <param name="db">The database instance, for querying or saving related entities.</param>
 /// <returns>A <see cref="BlobFile"/> (or subclass) to save as metadata, or null to skip.</returns>
-public delegate Task<BlobFile?> BlobUploadHandler(string path, string? contentType, Stream content, LottaDB db, CancellationToken cancellationToken);
+public delegate Task<BlobFile?> BlobUploadHandler(string path, string? contentType, [Borrowed] Stream content, LottaDB db, CancellationToken cancellationToken);
 
 /// <summary>
 /// Per-database configuration for type registrations and handlers.

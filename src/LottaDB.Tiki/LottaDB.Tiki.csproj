@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>Lotta.Tiki</RootNamespace>
     <Description>Tiki.Net integration for LottaDB — auto-extract rich metadata from blobs on upload.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
@@ -15,6 +15,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../LottaDB/LottaDB.csproj" />
+    <PackageReference Include="System.Text.Json" Version="11.0.1" />
     <PackageReference Include="Tiki.Net" Version="1.1.0-rc001" />
   </ItemGroup>
 
