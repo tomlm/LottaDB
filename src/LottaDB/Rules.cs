@@ -1164,6 +1164,31 @@ public sealed record QueuedRuleOptions
     /// limit) while other rules use the rest.
     /// </summary>
     public int? MaxConcurrency { get; init; }
+
+    /// <summary>
+    /// How a backfill finds the objects the rule's filter is true for: by asking the search index (the default), whose
+    /// filter must then be one the index can answer, or by reading every object of the rule's type, chosen for a filter it
+    /// cannot (<see cref="RuleBackfill"/>).
+    /// </summary>
+    public RuleBackfill Backfill { get; init; } = RuleBackfill.Index;
+}
+
+/// <summary>How a backfill of a queued rule finds the objects its filter is true for.</summary>
+public enum RuleBackfill
+{
+    /// <summary>
+    /// The search index is asked for them, which is cheap. The filter must be one it can answer: fields the index has
+    /// (<c>AddField</c>, or every simple field when the type is queryable), each compared with a value: no method
+    /// calls, no field compared with another. One it cannot answer fails as the database opens, naming the rule; it is
+    /// never answered by reading everything instead.
+    /// </summary>
+    Index = 0,
+
+    /// <summary>
+    /// Every stored object of the rule's type is read, and the filter checked on each: for a filter the index cannot
+    /// answer (two fields compared, a method call). It reads the whole type, so it is chosen, never fallen into.
+    /// </summary>
+    Scan = 1,
 }
 
 /// <summary>The kinds of queued action, in the order a run does them.</summary>
@@ -1254,6 +1279,12 @@ internal sealed class QueuedRule
     /// <see cref="Invoke"/> calls it for one object.
     /// </summary>
     public Func<IReadOnlyList<(object Item, RuleContext Context)>, CancellationToken, Task<Exception?[]>>? InvokeBatch { get; set; }
+
+    /// <summary>Whether a backfill reads every object of <see cref="ObjectType"/> rather than asking the index (<see cref="RuleBackfill.Scan"/>).</summary>
+    public bool ScanOnBackfill { get; set; }
+
+    /// <summary>Reads every stored object of <see cref="ObjectType"/> (and the types stored as it): a backfill's scan. Null for a rule of deletes.</summary>
+    public Func<LottaDB, CancellationToken, IAsyncEnumerable<object>>? ScanType { get; init; }
 
     /// <summary>Whether the rule's work has a queue of its own, apart from the other rules of its type.</summary>
     public bool OwnQueue => Priority != RulePriority.Normal || MaxConcurrency != null || BatchSize > 1 || InvokeBatch != null;

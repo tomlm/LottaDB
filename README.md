@@ -231,7 +231,7 @@ await db.Rules.BackfillAsync("summarize");          // queue a rule for every ob
 await db.DrainAsync();                              // run what is ready now
 ```
 
-`BackfillAsync` is how work is redone after a handler changes, or how a new rule reaches objects that already exist. A filter on indexed (`[Queryable]`) properties compared with constants lets it find the objects through the search index; otherwise it reads every object.
+`BackfillAsync` is how work is redone after a handler changes, or how a new rule reaches objects that already exist. It finds the objects through the search index, so a queued rule's filter must be one the index can answer: indexed (`[Queryable]`) properties compared with constants, with no method calls. A filter it cannot answer stops the database opening, naming the rule. A rule that needs one gives `QueuedRuleOptions { Backfill = RuleBackfill.Scan }`, and its backfill reads every object of its type.
 
 Every built-in storage provider supplies the queues: one per object type, whose messages list the rules to run. See [Rules-Design.md](Rules-Design.md) for the behaviour in full, and [Rules-Next.md](Rules-Next.md) for what is planned.
 
