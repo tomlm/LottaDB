@@ -154,7 +154,10 @@ public class LottaConfiguration : ILottaConfiguration
         var meta = Internal.TypeMetadata.Build((StorageConfiguration<T>)StorageConfigurations[typeof(T)], AutoKeyProperties);
         if (Internal.StoredVectors.FieldsOf(meta, hasGenerator: true).Count == 0)
             return;
-        Rules.When<T>(x => Rule.VectorsStale(x)).ModifyQueuedBatch(LottaDB.EmbedRuleName, EmbedBatchSize, Rule.EmbedVectors);
+        // Whether an object's vectors are stale is a question of its text, not of a field the index has: a backfill reads
+        // every object of the type (a new embedding model re-embeds them all).
+        Rules.When<T>(x => Rule.VectorsStale(x)).ModifyQueuedBatch(LottaDB.EmbedRuleName, EmbedBatchSize, Rule.EmbedVectors,
+            new QueuedRuleOptions { Backfill = RuleBackfill.Scan });
     }
 
     /// <summary>Throws if a rule was started with <c>When</c> or <c>WhenDeleted</c> and given no action.</summary>
@@ -221,6 +224,7 @@ public class LottaConfiguration : ILottaConfiguration
         rule.At = at == null ? null : entity => at((T)entity);
         rule.Priority = options?.Priority ?? RulePriority.Normal;
         rule.MaxConcurrency = options?.MaxConcurrency;
+        rule.ScanOnBackfill = options?.Backfill == RuleBackfill.Scan;
     }
 
     /// <summary>
@@ -254,6 +258,7 @@ public class LottaConfiguration : ILottaConfiguration
         }, project: null);
         rule.Priority = options?.Priority ?? RulePriority.Normal;
         rule.MaxConcurrency = options?.MaxConcurrency;
+        rule.ScanOnBackfill = options?.Backfill == RuleBackfill.Scan;
         rule.BatchSize = batchSize;
         rule.InvokeBatch = InvokeBatch;
     }
@@ -338,6 +343,8 @@ public class LottaConfiguration : ILottaConfiguration
             Rest = rest == null ? null : entity => rest((T)entity),
             // Captured while T is known: the objects the index says the filter is true for.
             FindIndexed = restExpression == null ? null : db => db.Search<T>().Where(restExpression).ToList(),
+            // And every object of T alone, for a backfill that reads them (never every object of every type).
+            ScanType = (db, cancellationToken) => db.GetManyAsync<T>(cancellationToken: cancellationToken),
             Inputs = [.. filter.Inputs.Select(input => (Func<object, object?>)(entity => input((T)entity)))],
             UsesChanged = filter.UsesChanged,
         };

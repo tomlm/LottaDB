@@ -1181,7 +1181,7 @@ public abstract class QueuedRuleTestBase : LottaTestBase
         {
             opts.QueueMode = QueueMode.Manual;
             opts.Rules.When<Note>(note => note.Content.Length > 5)
-                .DoQueued("long-notes", (note, _, _) => { ran.Add(note.NoteId); return Task.CompletedTask; });
+                .DoQueued("long-notes", (note, _, _) => { ran.Add(note.NoteId); return Task.CompletedTask; }, ScansBackfill);
         }, cancellationToken: ct);
 
         await db.SaveAsync(new Note { NoteId = "short", Content = "hi" }, ct);
@@ -1202,7 +1202,7 @@ public abstract class QueuedRuleTestBase : LottaTestBase
             opts.QueueMode = QueueMode.Manual;
             opts.MaxConcurrency = 1;
             opts.Rules.When<Note>(note => note.Content.Length > 5)
-                .DoQueued("long-notes", (note, _, _) => { ran.Add($"long:{note.NoteId}"); return Task.CompletedTask; });
+                .DoQueued("long-notes", (note, _, _) => { ran.Add($"long:{note.NoteId}"); return Task.CompletedTask; }, ScansBackfill);
             opts.Rules.When<Note>(note => note.AuthorId == "alice")
                 .DoQueued("by-alice", (note, _, _) => { ran.Add($"alice:{note.NoteId}"); return Task.CompletedTask; });
         }, cancellationToken: ct);
@@ -1226,7 +1226,7 @@ public abstract class QueuedRuleTestBase : LottaTestBase
         {
             opts.QueueMode = QueueMode.Manual;
             opts.Rules.When<Note>(note => note.Content.Length > 5)
-                .DoQueued("long-notes", (note, _, _) => { ran.Add(note.NoteId); return Task.CompletedTask; });
+                .DoQueued("long-notes", (note, _, _) => { ran.Add(note.NoteId); return Task.CompletedTask; }, ScansBackfill);
         }, cancellationToken: ct);
 
         await db.SaveAsync(new Note { NoteId = "n1", Content = "a longer note" }, ct);   // queued
@@ -1245,7 +1245,7 @@ public abstract class QueuedRuleTestBase : LottaTestBase
         {
             opts.QueueMode = QueueMode.Manual;
             opts.Rules.When<Note>(note => Picky(note))
-                .DoQueued("picky", (_, _, _) => Task.CompletedTask);
+                .DoQueued("picky", (_, _, _) => Task.CompletedTask, ScansBackfill);
         }, cancellationToken: ct);
 
         var result = await db.SaveAsync(new Note { NoteId = "n1", Content = "boom" }, ct);
@@ -1256,6 +1256,9 @@ public abstract class QueuedRuleTestBase : LottaTestBase
         Assert.NotNull(await db.GetAsync<Note>("n1", ct));
         Assert.Equal(0, await WaitingOf<Note>(db, ct));
     }
+
+    /// <summary>For a rule whose filter the index cannot answer (a string's length): its backfill reads every note.</summary>
+    private static readonly QueuedRuleOptions ScansBackfill = new() { Backfill = RuleBackfill.Scan };
 
     // === Backfill ===
 
@@ -1268,7 +1271,7 @@ public abstract class QueuedRuleTestBase : LottaTestBase
         {
             opts.QueueMode = QueueMode.Manual;
             opts.Rules.When<Note>(note => note.Content.Length > 5)
-                .DoQueued("long-notes", (note, _, _) => { ran.Add(note.NoteId); return Task.CompletedTask; });
+                .DoQueued("long-notes", (note, _, _) => { ran.Add(note.NoteId); return Task.CompletedTask; }, ScansBackfill);
         }, cancellationToken: ct);
 
         await db.SaveAsync(new Note { NoteId = "a", Content = "a longer note" }, ct);
@@ -1284,13 +1287,14 @@ public abstract class QueuedRuleTestBase : LottaTestBase
 
     /// <summary>A queued rule for notes with <paramref name="filter"/>, the notes saved and drained, then a backfill: which notes ran, and how they were found.</summary>
     private async Task<(int Queued, List<string> Ran, string? Path)> BackfillWithAsync(
-        System.Linq.Expressions.Expression<Func<Note, bool>> filter, Note[] notes, CancellationToken ct, string testName)
+        System.Linq.Expressions.Expression<Func<Note, bool>> filter, Note[] notes, CancellationToken ct, string testName,
+        QueuedRuleOptions? options = null)
     {
         var ran = new ConcurrentBag<string>();
         var db = await CreateDbAsync(opts =>
         {
             opts.QueueMode = QueueMode.Manual;
-            opts.Rules.When<Note>(filter).DoQueued("redo", (note, _, _) => { ran.Add(note.NoteId); return Task.CompletedTask; });
+            opts.Rules.When<Note>(filter).DoQueued("redo", (note, _, _) => { ran.Add(note.NoteId); return Task.CompletedTask; }, options);
         }, cancellationToken: ct, testName: testName);
         await db.SaveManyAsync(notes, ct);
         await db.DrainAsync(cancellationToken: ct);
@@ -1315,12 +1319,40 @@ public abstract class QueuedRuleTestBase : LottaTestBase
     }
 
     [Fact]
-    public async Task Backfill_WithAFilterComparingTwoFields_ReadsEveryObject()
+    public async Task AFilterTheIndexCannotAnswer_FailsAsTheDatabaseOpens_NamingTheRule_NeverReadingEverythingInstead()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        // Two fields compared: no search can say it.
+        var failed = await Assert.ThrowsAsync<InvalidOperationException>(() => BackfillWithAsync(n => n.AuthorId == n.Domain,
+            [new Note { NoteId = "same", AuthorId = "x", Domain = "x" }],
+            ct, nameof(AFilterTheIndexCannotAnswer_FailsAsTheDatabaseOpens_NamingTheRule_NeverReadingEverythingInstead)));
+
+        Assert.Contains("Note/redo", failed.Message);
+        Assert.Contains("RuleBackfill.Scan", failed.Message);
+    }
+
+    [Fact]
+    public async Task AFilterOnAFieldTheIndexDoesNotHave_FailsAsTheDatabaseOpens_SayingSo()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        // Payload is [NotQueryable]: kept, but not in the index.
+        var failed = await Assert.ThrowsAsync<InvalidOperationException>(() => CreateDbAsync(opts =>
+        {
+            opts.QueueMode = QueueMode.Manual;
+            opts.Store<LargeDocument>();
+            opts.Rules.When<LargeDocument>(d => d.Payload == "x").DoQueued("by-payload", (_, _, _) => Task.CompletedTask);
+        }, cancellationToken: ct, testName: nameof(AFilterOnAFieldTheIndexDoesNotHave_FailsAsTheDatabaseOpens_SayingSo)));
+
+        Assert.Contains("LargeDocument/by-payload: it uses a field the index does not have", failed.Message);
+    }
+
+    [Fact]
+    public async Task AFilterTheIndexCannotAnswer_ChosenToScan_ReadsTheObjectsOfItsTypeAlone()
     {
         var ct = TestContext.Current.CancellationToken;
         var (queued, ran, path) = await BackfillWithAsync(n => n.AuthorId == n.Domain,
             [new Note { NoteId = "same", AuthorId = "x", Domain = "x" }, new Note { NoteId = "differ", AuthorId = "x", Domain = "y" }],
-            ct, nameof(Backfill_WithAFilterComparingTwoFields_ReadsEveryObject));
+            ct, nameof(AFilterTheIndexCannotAnswer_ChosenToScan_ReadsTheObjectsOfItsTypeAlone), new QueuedRuleOptions { Backfill = RuleBackfill.Scan });
 
         Assert.Equal((1, "scan"), (queued, path));
         Assert.Equal(["same"], ran);
@@ -1705,7 +1737,7 @@ public abstract class QueuedRuleTestBase : LottaTestBase
             opts.QueueMode = QueueMode.Manual;
             opts.Rules.When<Note>(n => n.Content.Length > 5)
                 .Do((note, context, _) => { ran.Add($"inline:{note.NoteId}:{context.Rule}:{context.Attempt}"); return Task.CompletedTask; })
-                .DoQueued("later", (note, context, _) => { ran.Add($"queued:{note.NoteId}:{context.Rule}:{context.Attempt}"); return Task.CompletedTask; })
+                .DoQueued("later", (note, context, _) => { ran.Add($"queued:{note.NoteId}:{context.Rule}:{context.Attempt}"); return Task.CompletedTask; }, ScansBackfill)
                 .Do((note, _, _) => { ran.Add($"inline2:{note.NoteId}"); return Task.CompletedTask; });
         }, cancellationToken: ct);
 

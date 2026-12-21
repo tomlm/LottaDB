@@ -311,6 +311,8 @@ public class LottaCatalog : IDisposable
         {
             await InitializeDatabaseAsync(db, databaseId, config, cancellationToken);
             await db.PrepareRulesAsync(cancellationToken);
+            // A rule whose filter the index cannot answer fails now, naming it: not on its first backfill.
+            db.CheckRuleFilters();
         }
         catch (Exception e)
         {

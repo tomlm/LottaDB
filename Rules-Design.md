@@ -480,8 +480,10 @@ You see rules, not queues.
 
 `BackfillAsync` is how work is redone after a handler changes, or how a new rule is run for objects that already exist.
 
-- **With a filter the index can express** (`[Queryable]` properties compared with constants), it asks the search index for the matching objects.
-- **Otherwise** (no filter, a type that is not searchable, a filter comparing two fields or calling a method) it reads every object in the database.
+- **With a filter** it asks the search index for the matching objects. The filter must be one the index can answer: indexed properties (`[Queryable]`, `AddField`, or every simple property of a queryable type) compared with constants. No method calls, and no property compared with another.
+- **A filter the index cannot answer is an error, never a slow path.** The database refuses to open, naming each such rule and why: a property it does not index, or an expression no search can say. A backfill never quietly reads every object instead.
+- **A rule that needs such a filter says so:** `QueuedRuleOptions { Backfill = RuleBackfill.Scan }`. Its backfill then reads every object of the rule's type (not every object in the database) and checks the filter on each. The built-in `embed` rule is one: whether vectors are stale is a question of an object's text.
+- **With no filter left to ask** (none, or only `Changed(...)`), or for a type that is not searchable, it reads the objects of the rule's type alone.
 - `Changed(...)` is taken to be true.
 - Every candidate is checked again with the compiled filter before it is queued.
 

@@ -1626,31 +1626,27 @@ public partial class LottaDB
     }
 
     /// <summary>
-    /// The objects a backfill looks at. With a filter, the search index is asked for the objects
-    /// it is true for, which is cheap. If the index cannot express the filter (comparing two
-    /// fields, a method call) or the type is not searchable, every object in the database is read
-    /// instead. The index may lag the newest writes by up to <c>MaxSearchStaleness</c>, but an
-    /// object saved within that window queued the rule itself when it was saved, so missing it
-    /// here loses nothing.
+    /// The objects a backfill looks at. With a filter, the search index is asked for the objects it is true for, which
+    /// is cheap; a filter it cannot answer is an error (<see cref="CheckRuleFilters"/> says so as the database opens),
+    /// never answered by reading everything instead. The objects of the rule's type alone are read when that is the only
+    /// way, or the way chosen: no filter left to ask (none, or only <c>Changed</c>), a type that is not searchable, or
+    /// <see cref="RuleBackfill.Scan"/>. The index may lag the newest writes by up to <c>MaxSearchStaleness</c>, but an
+    /// object saved within that window queued the rule itself when it was saved, so missing it here loses nothing.
     /// </summary>
     private async IAsyncEnumerable<object?> BackfillCandidatesAsync(QueuedRule rule,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        List<object>? indexed = null;
-        if (rule.FindIndexed is { } find)
+        if (AsksIndex(rule) && rule.FindIndexed is { } find)
         {
+            List<object> indexed;
             try
             {
                 indexed = [.. find(this).Cast<object>()];
             }
             catch (Exception e) when (e is not OperationCanceledException and not ObjectDisposedException)
             {
-                indexed = null;   // not something the index can answer; read everything instead
+                throw UnanswerableFilter(rule, e);
             }
-        }
-
-        if (indexed != null)
-        {
             LastBackfillPath = "index";
             foreach (var entity in indexed)
                 yield return entity;
@@ -1658,9 +1654,52 @@ public partial class LottaDB
         }
 
         LastBackfillPath = "scan";
-        await foreach (var entity in GetManyAsync(cancellationToken: cancellationToken).ConfigureAwait(false))
+        if (rule.ScanType is not { } scan)
+            yield break;
+        await foreach (var entity in scan(this, cancellationToken).ConfigureAwait(false))
             yield return entity;
     }
+
+    /// <summary>Whether a backfill of <paramref name="rule"/> asks the search index: it has a filter to ask, of a searchable type, and was not told to scan.</summary>
+    private bool AsksIndex(QueuedRule rule) =>
+        !rule.ScanOnBackfill && rule.FindIndexed is not null && !rule.OnDelete && Indexes(rule.ObjectType);
+
+    /// <summary>
+    /// Asks the search index each queued rule's filter, as a backfill would, so a filter it cannot answer (a field it does
+    /// not have, a method call, two fields compared) fails as the database opens, naming the rule and what to do, rather
+    /// than on its first backfill. Every rule that cannot be answered is named at once.
+    /// </summary>
+    internal void CheckRuleFilters()
+    {
+        var failed = new List<string>();
+        foreach (var rule in _config.QueuedRules.Where(AsksIndex))
+        {
+            try
+            {
+                _ = rule.FindIndexed!(this);
+            }
+            catch (Exception e) when (e is not OperationCanceledException and not ObjectDisposedException)
+            {
+                failed.Add(Describe(rule, e));
+            }
+        }
+        if (failed.Count > 0)
+            throw new InvalidOperationException(
+                $"The search index cannot answer the filter of {(failed.Count == 1 ? "a queued rule" : $"{failed.Count} queued rules")}, " +
+                $"which a backfill asks it:{Environment.NewLine}{string.Join(Environment.NewLine, failed)}{Environment.NewLine}{FilterAdvice}");
+    }
+
+    /// <summary>What to do about a filter the index cannot answer.</summary>
+    private const string FilterAdvice =
+        "A filter the index answers uses only fields it has (AddField, or every simple field of a queryable type), each " +
+        "compared with a value: no method calls, no field compared with another. Index the fields it needs, or write the " +
+        "check as fields; or give the rule QueuedRuleOptions { Backfill = RuleBackfill.Scan } to read every object of its type instead.";
+
+    private static string Describe(QueuedRule rule, Exception e) =>
+        $"  {rule.Id}: {(e is KeyNotFoundException ? "it uses a field the index does not have" : "it cannot be made a search")} ({e.GetType().Name}: {e.Message})";
+
+    private static InvalidOperationException UnanswerableFilter(QueuedRule rule, Exception e) =>
+        new($"The search index cannot answer the filter of rule '{rule.Id}', so it cannot be backfilled:{Environment.NewLine}{Describe(rule, e)}{Environment.NewLine}{FilterAdvice}", e);
 
     /// <summary>
     /// The identity of the rule a caller named, for an operation that changes its queued work:
