@@ -12,14 +12,12 @@ namespace Lotta.Internal;
 /// <see cref="ReflectionFieldMapper{T}"/>: a string key, and keys stored through a
 /// converter such as <c>int</c> or <c>Guid</c>. Behaves like
 /// <see cref="LottaDocumentKeyFieldMapper{T}"/> (also writes the shared
-/// <see cref="StorageFields.Key"/> field and queries the key through it), but stays a
+/// <see cref="StorageFields.Key"/> field, which has the key prefix), but stays a
 /// <see cref="ReflectionFieldMapper{T}"/>. Lucene.Net.Linq only runs a join inside
 /// Lucene when both key mappers are that type and both keys are strings indexed as
 /// written, so for a string key this is what lets
 /// <c>join b in db.Search&lt;B&gt;() on a.BId equals b.Key</c> avoid loading both sides.
 /// Joins on other key types are still done in memory.
-/// With a key prefix, the shared field has the stored key and the property's own field its value,
-/// which is then what is queried.
 /// </summary>
 internal sealed class LottaKeyFieldMapper<T> : ReflectionFieldMapper<T>
 {
@@ -43,12 +41,12 @@ internal sealed class LottaKeyFieldMapper<T> : ReflectionFieldMapper<T>
 
     public override Query CreateQuery(string pattern)
     {
-        var field = _prefix.Length > 0 ? FieldName : StorageFields.Key;
+        // The property's own field, not the shared one: that has the prefix, of whatever type the object is.
         if (pattern.Any(char.IsWhiteSpace))
-            return VerbatimQuery.Create(field, pattern);
+            return VerbatimQuery.Create(FieldName, pattern);
 
         // The case kept: a key is indexed as written.
-        var queryParser = new QueryParser(LuceneVersion.LUCENE_48, field, new KeywordAnalyzer())
+        var queryParser = new QueryParser(LuceneVersion.LUCENE_48, FieldName, new KeywordAnalyzer())
         {
             AllowLeadingWildcard = true,
             LowercaseExpandedTerms = false,

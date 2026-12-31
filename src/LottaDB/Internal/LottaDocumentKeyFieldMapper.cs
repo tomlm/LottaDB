@@ -46,14 +46,14 @@ internal sealed class LottaDocumentKeyFieldMapper<T> : IFieldMapper<T>, IDocumen
 
     public Query CreateQuery(string pattern)
     {
-        var field = _prefix.Length > 0 ? FieldName : StorageFields.Key;
+        // The property's own field, not the shared one: that has the prefix, of whatever type the object is.
         if (pattern.Any(char.IsWhiteSpace))
-            return VerbatimQuery.Create(field, pattern);
+            return VerbatimQuery.Create(FieldName, pattern);
 
         // The case kept: a key is indexed as written.
         var queryParser = new Lucene.Net.QueryParsers.Classic.QueryParser(
             Lucene.Net.Util.LuceneVersion.LUCENE_48,
-            field,
+            FieldName,
             new Lucene.Net.Analysis.Core.KeywordAnalyzer())
         {
             AllowLeadingWildcard = true,

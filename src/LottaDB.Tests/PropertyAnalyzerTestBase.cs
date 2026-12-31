@@ -80,7 +80,7 @@ public abstract class PropertyAnalyzerTestBase : LottaTestBase
         var after = await second.GetDatabaseAsync(id, c => c.Store<Visit>(s =>
         {
             s.SetKey(v => v.Id);
-            s.AddField(v => v.Summary).AnalyzeWith<EnglishAnalyzer>().Stored();
+            s.AddField(v => v.Summary).AnalyzeWith<EnglishAnalyzer>().Analyzed().Stored();
         }), ct);
 
         Assert.Equal("1", after.Search<Visit>(v => v.Summary == "repairs").Single().Id);

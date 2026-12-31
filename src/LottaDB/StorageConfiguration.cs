@@ -90,7 +90,7 @@ internal class QueryablePropertyConfig : IQueryableConfiguration
         Expression = expression;
     }
 
-    public IQueryableConfiguration Analyzed() { Mode = QueryableMode.Analyzed; Analyzer = null; return this; }
+    public IQueryableConfiguration Analyzed() { Mode = QueryableMode.Analyzed; return this; }
     public IQueryableConfiguration NotAnalyzed() { Mode = QueryableMode.NotAnalyzed; Analyzer = null; return this; }
     public IQueryableConfiguration AnalyzeWith<TAnalyzer>() where TAnalyzer : Lucene.Net.Analysis.Analyzer { Mode = QueryableMode.Analyzed; Analyzer = typeof(TAnalyzer); return this; }
     public IQueryableConfiguration Stored() { IsStored = true; return this; }
@@ -116,7 +116,7 @@ internal class FieldPropertyConfig : IFieldConfiguration
         Expression = expression;
     }
 
-    public IFieldConfiguration Analyzed() { IsNotAnalyzed = false; Analyzer = null; return this; }
+    public IFieldConfiguration Analyzed() { IsNotAnalyzed = false; return this; }
     public IFieldConfiguration NotAnalyzed() { IsNotAnalyzed = true; Analyzer = null; return this; }
     public IFieldConfiguration AnalyzeWith<TAnalyzer>() where TAnalyzer : Lucene.Net.Analysis.Analyzer { IsNotAnalyzed = false; Analyzer = typeof(TAnalyzer); return this; }
     public IFieldConfiguration Stored() { IsStored = true; return this; }

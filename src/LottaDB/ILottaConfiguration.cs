@@ -169,8 +169,15 @@ public interface IStorageConfiguration<T> where T : class, new()
     /// </summary>
     /// <remarks>
     /// Methods with a type (<c>GetAsync&lt;T&gt;</c>, <c>ChangeAsync&lt;T&gt;</c>, <c>DeleteAsync&lt;T&gt;</c>) take the
-    /// key with or without the prefix, by the prefix of <c>T</c>. Methods without one, <c>GetKey()</c> and
-    /// <see cref="ObjectChange.Key"/> have the stored key. Saving an object whose key already starts with the prefix throws.
+    /// key without the prefix, which is then <c>T</c>'s, or the stored key, which can also be of a type derived from <c>T</c>.
+    /// Methods without a type and <see cref="ObjectChange.Key"/> have the stored key, as does <c>GetKey()</c> of an object
+    /// that was saved, read or deleted. Saving an object whose key already starts with the prefix, or that of a derived type,
+    /// throws. A type derived from <c>T</c> does not take over a prefix set here.
+    /// <para>
+    /// Objects already stored without the prefix are not moved: after one is added they are no longer found by key, and
+    /// saving one again makes a second. Save them again under the new keys and delete the old, or use the prefix their
+    /// stored keys already start with.
+    /// </para>
     /// </remarks>
     IStorageConfiguration<T> KeyPrefix(string prefix);
 

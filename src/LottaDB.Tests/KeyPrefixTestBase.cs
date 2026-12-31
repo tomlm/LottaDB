@@ -190,6 +190,87 @@ public abstract class KeyPrefixTestBase : LottaTestBase
         Assert.Equal(generated.Id, db.Search<Generated>().Single().Id);
     }
 
+    public class StepView
+    {
+        [Key]
+        public string Id { get; set; } = "";
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DeletingAnObjectNotLoaded_RunsItsRulesWithTheStoredKey(bool batch)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var keys = new List<string?>();
+        var db = await CreateDbAsync(c =>
+        {
+            c.QueueMode = QueueMode.Manual;
+            c.Store<Step>();
+            c.Store<StepView>();
+            c.Rules.When<Step>().Materialize(s => new StepView { Id = "view-" + s.Id });
+            c.Rules.WhenDeleted<Step>().Do((s, _, _) => { keys.Add(s.GetKey()); return Task.CompletedTask; });
+            c.Rules.WhenDeleted<Step>().DoQueued("deleted", (s, _, _) => { keys.Add(s.GetKey()); return Task.CompletedTask; });
+        }, cancellationToken: ct, testName: nameof(DeletingAnObjectNotLoaded_RunsItsRulesWithTheStoredKey) + batch);
+        await db.SaveAsync(new Step { Id = "a" }, ct);
+        await db.DrainAsync(cancellationToken: ct);
+        Assert.NotNull(await db.GetAsync<StepView>("view-a", ct));
+
+        var unloaded = new Step { Id = "a" };
+        Assert.Equal("step:a", unloaded.GetKey());
+        var result = batch ? await db.DeleteManyAsync([unloaded], ct) : await db.DeleteAsync(unloaded, ct);
+        await db.DrainAsync(cancellationToken: ct);
+
+        Assert.Empty(result.Errors);
+        Assert.Null(await db.GetAsync<StepView>("view-a", ct));
+        Assert.Equal(["step:a", "step:a"], keys);
+    }
+
+    [Fact]
+    public async Task ADerivedTypesStoredKey_WorksThroughItsBaseType()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var db = await OpenAsync(ct);
+        await db.SaveAsync(new Goal { Id = "a", Name = "Dock" }, ct);
+        await db.SaveAsync(new BigGoal { Id = "a", Size = 3 }, ct);
+
+        Assert.IsType<BigGoal>(await db.GetAsync<Goal>("big:a", ct));
+        Assert.Equal("Dock", (await db.GetAsync<Goal>("a", ct))!.Name);
+        await db.ChangeAsync<Goal>("big:a", g => { g.Name = "Boat"; }, ct);
+        Assert.Equal("Boat", (await db.GetAsync<BigGoal>("a", ct))!.Name);
+        await db.DeleteAsync<Goal>("big:a", ct);
+        Assert.Null(await db.GetAsync<BigGoal>("a", ct));
+        Assert.NotNull(await db.GetAsync<Goal>("a", ct));
+
+        // Else the goal's ID would be taken for the big goal's key.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.SaveAsync(new Goal { Id = "big:a" }, ct));
+    }
+
+    public class BareBase
+    {
+        [Key]
+        public string Id { get; set; } = "";
+    }
+
+    public class PrefixedKind : BareBase;
+
+    [Fact]
+    public async Task ABaseWithoutAPrefix_FindsDerivedObjectsByTheirId()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var db = await CreateDbAsync(c =>
+        {
+            c.Store<BareBase>();
+            c.Store<PrefixedKind>(s => s.SetKey(k => k.Id).KeyPrefix("kind:"));
+        }, cancellationToken: ct);
+        await db.SaveManyAsync<BareBase>([new BareBase { Id = "b" }, new PrefixedKind { Id = "a" }], ct);
+
+        Assert.IsType<PrefixedKind>(db.Search<BareBase>(b => b.Id == "a").Single());
+        Assert.IsType<BareBase>(db.Search<BareBase>(b => b.Id == "b").Single());
+        Assert.Empty(db.Search<BareBase>(b => b.Id == "kind:a").ToList());
+        Assert.IsType<PrefixedKind>(await db.GetAsync<BareBase>("kind:a", ct));
+    }
+
     [Fact]
     public async Task AnIdThatStartsWithThePrefix_IsNotSaved()
     {

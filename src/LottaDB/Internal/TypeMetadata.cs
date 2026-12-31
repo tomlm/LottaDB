@@ -19,8 +19,13 @@ internal class TypeMetadata
     /// <summary>Put before the key property's value to make the stored key; empty for none.</summary>
     public string KeyPrefix { get; set; } = "";
 
-    /// <summary>The stored key of a key given by a caller, with the prefix or without.</summary>
-    public string StoredKeyOf(string key) => key.StartsWith(KeyPrefix, StringComparison.Ordinal) ? key : KeyPrefix + key;
+    /// <summary>The prefixes of the types derived from this one, whose objects are read as this type too.</summary>
+    public IReadOnlyList<string> DerivedKeyPrefixes { get; set; } = [];
+
+    /// <summary>The stored key of a key given by a caller: as it is when it starts with a prefix of this type or one derived from it, else with this type's.</summary>
+    public string StoredKeyOf(string key) => KeyPrefix.Length == 0 || PrefixOn(key) != null ? key : KeyPrefix + key;
+
+    private string? PrefixOn(string key) => DerivedKeyPrefixes.Prepend(KeyPrefix).FirstOrDefault(p => key.StartsWith(p, StringComparison.Ordinal));
 
     public KeyMode KeyMode { get; set; } = KeyMode.Manual;
     public PropertyInfo? KeyProperty { get; set; }
@@ -60,8 +65,8 @@ internal class TypeMetadata
         meta.KeyPrefix = fluentConfig?.KeyPrefixValue ?? keyProp?.GetCustomAttribute<KeyAttribute>()?.Prefix ?? "";
         var prefix = meta.KeyPrefix;
         // A key that starts with the prefix would be taken for a stored one, and another object found by it.
-        meta.GetKey = prefix.Length == 0 ? getKey : obj => getKey(obj) is var key && key.StartsWith(prefix, StringComparison.Ordinal)
-            ? throw new InvalidOperationException($"The key '{key}' of {type.Name} already starts with its KeyPrefix '{prefix}', which is added when it is stored.")
+        meta.GetKey = prefix.Length == 0 ? getKey : obj => getKey(obj) is var key && meta.PrefixOn(key) is { } there
+            ? throw new InvalidOperationException($"The key '{key}' of {type.Name} starts with '{there}', a KeyPrefix of it or a type derived from it: it would be taken for a stored key.")
             : prefix + key;
         meta.KeyMode = keymode;
         meta.KeyProperty = keyProp;
