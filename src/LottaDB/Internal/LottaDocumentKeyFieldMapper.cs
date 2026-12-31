@@ -11,9 +11,11 @@ internal sealed class LottaDocumentKeyFieldMapper<T> : IFieldMapper<T>, IDocumen
 {
     private readonly IFieldMapper<T> _inner;
     private readonly IDocumentFieldConverter _converter;
+    private readonly string _prefix;
 
-    public LottaDocumentKeyFieldMapper(IFieldMapper<T> inner)
+    public LottaDocumentKeyFieldMapper(IFieldMapper<T> inner, string prefix = "")
     {
+        _prefix = prefix;
         _inner = inner;
         _converter = inner as IDocumentFieldConverter
             ?? throw new InvalidOperationException($"Key field mapper {inner.GetType().Name} must implement {nameof(IDocumentFieldConverter)}.");
@@ -27,7 +29,7 @@ internal sealed class LottaDocumentKeyFieldMapper<T> : IFieldMapper<T>, IDocumen
         _inner.CopyToDocument(source, target);
 
         var value = ConvertToQueryExpression(GetPropertyValue(source));
-        target.Add(new StringField(StorageFields.Key, value, Field.Store.YES));
+        target.Add(new StringField(StorageFields.Key, _prefix + value, Field.Store.YES));
     }
 
     public object GetPropertyValue(T source) => _inner.GetPropertyValue(source);
@@ -44,9 +46,14 @@ internal sealed class LottaDocumentKeyFieldMapper<T> : IFieldMapper<T>, IDocumen
 
     public Query CreateQuery(string pattern)
     {
+        var field = _prefix.Length > 0 ? FieldName : StorageFields.Key;
+        if (pattern.Any(char.IsWhiteSpace))
+            return VerbatimQuery.Create(field, pattern);
+
+        // The case kept: a key is indexed as written.
         var queryParser = new Lucene.Net.QueryParsers.Classic.QueryParser(
             Lucene.Net.Util.LuceneVersion.LUCENE_48,
-            StorageFields.Key,
+            field,
             new Lucene.Net.Analysis.Core.KeywordAnalyzer())
         {
             AllowLeadingWildcard = true,

@@ -174,6 +174,7 @@ public partial class LottaDB : IDisposable
             _perFieldAnalyzer.Merge(mapper.Analyzer);
         foreach (var mapper in _dynamicMappers.Values)
             _perFieldAnalyzer.Merge(mapper.Analyzer);
+        AddPropertyAnalyzers();
 
         // No IndexWriter here — the cross-process write lock is taken lazily on the first
         // write (see AcquireWriterAsync) so read-only processes never contend for it.
@@ -478,6 +479,26 @@ public partial class LottaDB : IDisposable
             method.MakeGenericMethod(type).Invoke(this, null);
     }
 
+    /// <summary>
+    /// The analyzers asked for of a property: its field's, whatever type was merged last. A field two types analyze
+    /// differently is an error: they share it, and one's words would not be found as the other's searches look for them.
+    /// </summary>
+    private void AddPropertyAnalyzers()
+    {
+        foreach (var field in _metadata.Values.SelectMany(m => m.IndexedProperties.Where(p => !p.IsNotAnalyzed
+                && (p.Property.PropertyType == typeof(string) || TypeUtils.IsStringCollection(p.Property.PropertyType))).Select(p => (Type: m.Type.Name, Property: p)))
+            .GroupBy(p => p.Property.Property.Name, StringComparer.Ordinal))
+        {
+            var asked = field.Select(p => p.Property.Analyzer).Distinct().ToList();
+            if (asked.Count > 1)
+                throw new InvalidOperationException(
+                    $"The types of a database share one index, so '{field.Key}' needs one analyzer in all of them: "
+                    + string.Join(", ", field.Select(p => $"{p.Type} has {p.Property.Analyzer?.Name ?? "the default"}")) + ".");
+            if (asked[0] is { } analyzer)
+                _perFieldAnalyzer.AddAnalyzer(field.Key, Analyzers.Of(analyzer));
+        }
+    }
+
     private void WarmUpMapper<T>() where T : class, new()
     {
         GetMapper<T>(); // pre-populate so the per-field analyzer can be merged
@@ -740,6 +761,9 @@ public partial class LottaDB : IDisposable
 
     }
 
+    /// <summary>The stored key of a key given for a <typeparamref name="T"/>, with its prefix or without; as given for a type not registered.</summary>
+    private string StoredKeyOf<T>(string key) => _metadata.TryGetValue(typeof(T), out var meta) ? meta.StoredKeyOf(key) : key;
+
     internal TypeMetadata GetMeta<T>() where T : class, new()
     {
         return GetMeta(typeof(T));
@@ -899,7 +923,7 @@ public partial class LottaDB : IDisposable
     /// <returns>An <see cref="ObjectResult"/> containing the deletion and any handler-triggered changes.</returns>
     public async Task<ObjectResult> DeleteAsync<T>(string key, CancellationToken cancellationToken = default) where T : class, new()
     {
-        var (existing, _) = await _tableAdapter.GetAsync<T>(_lottaCatalog.Name, key, cancellationToken: cancellationToken);
+        var (existing, _) = await _tableAdapter.GetAsync<T>(_lottaCatalog.Name, StoredKeyOf<T>(key), cancellationToken: cancellationToken);
 
         return await DeleteAsync<T>(existing!, cancellationToken);
     }
@@ -914,8 +938,8 @@ public partial class LottaDB : IDisposable
         {
             return new ObjectResult();
         }
-        var meta = GetMeta<T>();
-        var key = meta.GetKey(entity);
+        // By its own type, as it was saved: a type can have another key or prefix than the one it derives from.
+        var key = GetMeta(entity.GetType()).GetKey(entity);
 
         using var writerLease = await AcquireWriterForAsync(entity.GetType(), cancellationToken);
         using var keyLock = await AcquireLockAsync(key, cancellationToken);
@@ -1029,6 +1053,7 @@ public partial class LottaDB : IDisposable
     /// <returns>An <see cref="ObjectResult"/> from the save operation.</returns>
     public async Task<ObjectResult> ChangeAsync<T>(string key, Func<T, T> mutate, CancellationToken cancellationToken = default) where T : class, new()
     {
+        key = StoredKeyOf<T>(key);
         const int maxAttempts = 50;
         var meta = GetMeta<T>();
 
@@ -1123,6 +1148,7 @@ public partial class LottaDB : IDisposable
     /// <returns>The object, or null if not found.</returns>
     public async Task<T?> GetAsync<T>(string key, CancellationToken cancellationToken = default) where T : class, new()
     {
+        key = StoredKeyOf<T>(key);
         var (result, etag) = await _tableAdapter.GetAsync<T>(_lottaCatalog.Name, key, cancellationToken: cancellationToken);
         if (result != null)
         {
@@ -1400,6 +1426,7 @@ public partial class LottaDB : IDisposable
         lock (_lock)
         {
             _perFieldAnalyzer.Merge(mapper.Analyzer);
+            AddPropertyAnalyzers();
         }
     }
 

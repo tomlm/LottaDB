@@ -163,6 +163,18 @@ public interface IStorageConfiguration<T> where T : class, new()
     IStorageConfiguration<T> SetKey(KeyMode strategy);
 
     /// <summary>
+    /// Text put before the key to make the stored key, so objects of two types with the same ID are two objects: keys are
+    /// unique in the whole database, not in a type. <c>s.SetKey(x =&gt; x.Id).KeyPrefix("task:")</c> stores the ID
+    /// <c>abc</c> under <c>task:abc</c>, while the property, queries on it and joins to it keep <c>abc</c>.
+    /// </summary>
+    /// <remarks>
+    /// Methods with a type (<c>GetAsync&lt;T&gt;</c>, <c>ChangeAsync&lt;T&gt;</c>, <c>DeleteAsync&lt;T&gt;</c>) take the
+    /// key with or without the prefix, by the prefix of <c>T</c>. Methods without one, <c>GetKey()</c> and
+    /// <see cref="ObjectChange.Key"/> have the stored key. Saving an object whose key already starts with the prefix throws.
+    /// </remarks>
+    IStorageConfiguration<T> KeyPrefix(string prefix);
+
+    /// <summary>
     /// Make a property queryable: promotes it to a Table Storage column for server-side
     /// filtering AND indexes it in Lucene for search.
     /// </summary>
@@ -205,8 +217,23 @@ public interface IQueryableConfiguration
 {
     /// <summary>Index with full-text analysis (tokenized, searchable by terms).</summary>
     IQueryableConfiguration Analyzed();
+    /// <summary>
+    /// Index a string, or a collection of strings, with full-text analysis by <typeparamref name="TAnalyzer"/> in place of
+    /// the default <c>StandardAnalyzer</c>: <c>EnglishAnalyzer</c> finds "repaired" by "repairs". Searches of the property
+    /// analyze their text with it too. The analyzer needs a public constructor that takes a <c>LuceneVersion</c>, or nothing.
+    /// </summary>
+    /// <remarks>
+    /// The types of a database share one index, so a property name has one analyzer in all of them. <c>StartsWith</c>,
+    /// <c>EndsWith</c> and <c>Contains</c> look at the words as the analyzer left them: stemmed, "repaired" is "repair".
+    /// </remarks>
+    IQueryableConfiguration AnalyzeWith<TAnalyzer>() where TAnalyzer : Lucene.Net.Analysis.Analyzer;
     /// <summary>Index as-is for exact match filtering only.</summary>
     IQueryableConfiguration NotAnalyzed();
+    /// <summary>
+    /// Keep the property's value in the index beside its words, for <c>ExactMatch(...)</c> on an analyzed property: the
+    /// words alone do not tell the value. A <see cref="NotAnalyzed"/> property does not need it. Makes the index larger.
+    /// </summary>
+    IQueryableConfiguration Stored();
     /// <summary>Enable vector embeddings for similarity search.</summary>
     IQueryableConfiguration Vector();
     /// <summary>
@@ -234,8 +261,23 @@ public interface IFieldConfiguration
 {
     /// <summary>Index with full-text analysis (tokenized, searchable by terms).</summary>
     IFieldConfiguration Analyzed();
+    /// <summary>
+    /// Index a string, or a collection of strings, with full-text analysis by <typeparamref name="TAnalyzer"/> in place of
+    /// the default <c>StandardAnalyzer</c>: <c>EnglishAnalyzer</c> finds "repaired" by "repairs". Searches of the property
+    /// analyze their text with it too. The analyzer needs a public constructor that takes a <c>LuceneVersion</c>, or nothing.
+    /// </summary>
+    /// <remarks>
+    /// The types of a database share one index, so a property name has one analyzer in all of them. <c>StartsWith</c>,
+    /// <c>EndsWith</c> and <c>Contains</c> look at the words as the analyzer left them: stemmed, "repaired" is "repair".
+    /// </remarks>
+    IFieldConfiguration AnalyzeWith<TAnalyzer>() where TAnalyzer : Lucene.Net.Analysis.Analyzer;
     /// <summary>Index as-is for exact match filtering only.</summary>
     IFieldConfiguration NotAnalyzed();
+    /// <summary>
+    /// Keep the property's value in the index beside its words, for <c>ExactMatch(...)</c> on an analyzed property: the
+    /// words alone do not tell the value. A <see cref="NotAnalyzed"/> property does not need it. Makes the index larger.
+    /// </summary>
+    IFieldConfiguration Stored();
     /// <summary>Enable vector embeddings for similarity search.</summary>
     IFieldConfiguration Vector();
     /// <summary>

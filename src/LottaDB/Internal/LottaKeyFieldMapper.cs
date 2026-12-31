@@ -18,14 +18,19 @@ namespace Lotta.Internal;
 /// written, so for a string key this is what lets
 /// <c>join b in db.Search&lt;B&gt;() on a.BId equals b.Key</c> avoid loading both sides.
 /// Joins on other key types are still done in memory.
+/// With a key prefix, the shared field has the stored key and the property's own field its value,
+/// which is then what is queried.
 /// </summary>
 internal sealed class LottaKeyFieldMapper<T> : ReflectionFieldMapper<T>
 {
-    public LottaKeyFieldMapper(ReflectionFieldMapper<T> inner)
+    private readonly string _prefix;
+
+    public LottaKeyFieldMapper(ReflectionFieldMapper<T> inner, string prefix = "")
         : base(inner.PropertyInfo, inner.Store, inner.IndexMode, inner.TermVector, inner.Converter, inner.FieldName,
                inner.DefaultParseOperator, inner.CaseSensitive, inner.Analyzer, inner.Boost, inner.NativeSort,
                inner.DocValues, inner.Facet)
     {
+        _prefix = prefix;
     }
 
     public override void CopyToDocument(T source, Document target)
@@ -33,12 +38,17 @@ internal sealed class LottaKeyFieldMapper<T> : ReflectionFieldMapper<T>
         base.CopyToDocument(source, target);
 
         var value = ConvertToQueryExpression(GetPropertyValue(source));
-        target.Add(new StringField(StorageFields.Key, value, Field.Store.YES));
+        target.Add(new StringField(StorageFields.Key, _prefix + value, Field.Store.YES));
     }
 
     public override Query CreateQuery(string pattern)
     {
-        var queryParser = new QueryParser(LuceneVersion.LUCENE_48, StorageFields.Key, new KeywordAnalyzer())
+        var field = _prefix.Length > 0 ? FieldName : StorageFields.Key;
+        if (pattern.Any(char.IsWhiteSpace))
+            return VerbatimQuery.Create(field, pattern);
+
+        // The case kept: a key is indexed as written.
+        var queryParser = new QueryParser(LuceneVersion.LUCENE_48, field, new KeywordAnalyzer())
         {
             AllowLeadingWildcard = true,
             LowercaseExpandedTerms = false,

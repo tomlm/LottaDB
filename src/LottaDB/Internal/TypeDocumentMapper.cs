@@ -77,13 +77,17 @@ internal class TypeDocumentMapper<T> : DocumentMapperBase<T>
                 if (indexed.IsNotAnalyzed)
                     propMap.NotAnalyzed();
                 else
-                    // Per-property fields always use StandardAnalyzer so LINQ .Contains/.StartsWith/.EndsWith
+                    // Per-property fields use StandardAnalyzer, unless another is asked for, so LINQ .Contains/.StartsWith/.EndsWith
                     // produce wildcard terms that match the indexed tokens verbatim. The configured Analyzer
                     // (which may stem) applies only to the _content_ free-text field.
-                    propMap.AnalyzeWith(_propertyAnalyzer).Analyzed();
+                    propMap.AnalyzeWith(AnalyzerOf(indexed)).Analyzed();
             }
 
-            propMap.NotStored(); // we don't store any of the propertiies as we have the _json_
+            // Not stored, as we have the _json_, but where asked for: ExactMatch compares stored values.
+            if (indexed.IsStored)
+                propMap.Stored();
+            else
+                propMap.NotStored();
 
             if (indexed.IsVectorField)
             {
@@ -103,8 +107,8 @@ internal class TypeDocumentMapper<T> : DocumentMapperBase<T>
             // converted keys) keeps that base, which is what lets Lucene.Net.Linq run a
             // join on a string key inside Lucene. Any other mapper is wrapped.
             AddKeyField(fieldMapper.GetType() == typeof(ReflectionFieldMapper<T>)
-                ? new LottaKeyFieldMapper<T>((ReflectionFieldMapper<T>)fieldMapper)
-                : new LottaDocumentKeyFieldMapper<T>(fieldMapper));
+                ? new LottaKeyFieldMapper<T>((ReflectionFieldMapper<T>)fieldMapper, meta.KeyPrefix)
+                : new LottaDocumentKeyFieldMapper<T>(fieldMapper, meta.KeyPrefix));
         }
 
         foreach (var propName in source.AllProperties)
@@ -118,7 +122,7 @@ internal class TypeDocumentMapper<T> : DocumentMapperBase<T>
 
         // Add string collection field mappers (multi-valued Lucene fields)
         foreach (var indexed in stringCollectionProperties)
-            AddField(new StringCollectionFieldMapper<T>(indexed.Property, indexed.IsNotAnalyzed, _propertyAnalyzer, indexed.IsFacet));
+            AddField(new StringCollectionFieldMapper<T>(indexed.Property, indexed.IsNotAnalyzed, AnalyzerOf(indexed), indexed.IsStored, indexed.IsFacet));
 
         if (meta.DefaultSearchProperty != null)
         {
@@ -139,6 +143,8 @@ internal class TypeDocumentMapper<T> : DocumentMapperBase<T>
             DefaultSearchProperty = StorageFields.Content;
         }
     }
+
+    private static Analyzer AnalyzerOf(IndexedTypeProperty indexed) => indexed.Analyzer == null ? _propertyAnalyzer : Analyzers.Of(indexed.Analyzer);
 
     /// <summary>
     /// Maps the fields, then adds each vector field's stored vector, as <c>{Field}_vector</c>.
@@ -218,73 +224,62 @@ internal class TypeDocumentMapper<T> : DocumentMapperBase<T>
 /// <c>x.Tags.Contains("a")</c> matches documents where any element matches.
 /// Analyzed collections tokenize each element; NotAnalyzed collections match whole elements verbatim.
 /// </summary>
-internal class StringCollectionFieldMapper<T> : IFacetFieldMapper<T> where T : class, new()
+internal class StringCollectionFieldMapper<T> : ReflectionFieldMapper<T> where T : class, new()
 {
-    private readonly PropertyInfo _property;
     private readonly bool _isNotAnalyzed;
-    private readonly Analyzer _analyzer;
-    private readonly Version _version;
 
-    public StringCollectionFieldMapper(PropertyInfo property, bool isNotAnalyzed, Analyzer analyzer, bool facet = false)
+    // Of the library's own mapper, which is what ExactMatch and the other text methods need to know how values are kept.
+    public StringCollectionFieldMapper(PropertyInfo property, bool isNotAnalyzed, Analyzer analyzer, bool stored = false, bool facet = false)
+        : base(property, stored ? StoreMode.Yes : StoreMode.No, isNotAnalyzed ? IndexMode.NotAnalyzed : IndexMode.Analyzed, TermVectorMode.No, null, property.Name,
+               Operator.OR, caseSensitive: isNotAnalyzed, isNotAnalyzed ? new KeywordAnalyzer() : analyzer, boost: 1f, nativeSort: false, docValues: false, facet)
     {
-        _property = property;
         _isNotAnalyzed = isNotAnalyzed;
-        _analyzer = isNotAnalyzed ? new KeywordAnalyzer() : analyzer;
-        _version = Version.LUCENE_48;
-        Facet = facet;
     }
-
-    /// <summary>Whether each element is written as a facet value, whole and as written.</summary>
-    public bool Facet { get; }
 
     // A document can hold several elements, and Lucene 4.8 has no multi-valued numeric
     // doc values, so a collection has value counts only.
-    public string RangeFacetField => null!;
-    public NumericFieldType RangeFacetValueType => NumericFieldType.NONE;
-    public object ConvertToRangeFacetValue(object value)
+    public override string RangeFacetField => null!;
+    public override NumericFieldType RangeFacetValueType => NumericFieldType.NONE;
+    public override object ConvertToRangeFacetValue(object value)
         => throw new NotSupportedException("Range counts are not supported on string collection fields");
 
-    public IEnumerable<string> GetFacetValues(T source)
-        => _property.GetValue(source) as IEnumerable<string> ?? Array.Empty<string>();
+    public override IEnumerable<string> GetFacetValues(T source)
+        => PropertyInfo.GetValue(source) as IEnumerable<string> ?? Array.Empty<string>();
 
-    public string FieldName => _property.Name;
-    public string PropertyName => _property.Name;
-    public Analyzer Analyzer => _analyzer;
-    public IndexMode IndexMode => _isNotAnalyzed ? IndexMode.NotAnalyzed : IndexMode.Analyzed;
-
-    public void CopyToDocument(T source, Document target)
+    public override void CopyToDocument(T source, Document target)
     {
-        target.RemoveFields(_property.Name);
-        if (_property.GetValue(source) is not IEnumerable<string> values) return;
+        target.RemoveFields(FieldName);
+        if (PropertyInfo.GetValue(source) is not IEnumerable<string> values) return;
+        var stored = Store == StoreMode.Yes ? Field.Store.YES : Field.Store.NO;
         foreach (var element in values)
         {
             if (string.IsNullOrEmpty(element))
                 continue;
             target.Add(_isNotAnalyzed
-                ? new StringField(_property.Name, element, Field.Store.NO)
-                : new TextField(_property.Name, element, Field.Store.NO));
+                ? new StringField(FieldName, element, stored)
+                : new TextField(FieldName, element, stored));
         }
     }
 
-    public void CopyFromDocument(Document source, IQueryExecutionContext context, T target)
+    public override void CopyFromDocument(Document source, IQueryExecutionContext context, T target)
     {
         // Not needed — we reconstruct from _object_ JSON
     }
 
-    public object GetPropertyValue(T source) => _property.GetValue(source) ?? Array.Empty<string>();
+    public override object GetPropertyValue(T source) => PropertyInfo.GetValue(source) ?? Array.Empty<string>();
 
-    public string ConvertToQueryExpression(object value) => value?.ToString() ?? string.Empty;
+    public override string ConvertToQueryExpression(object value) => value?.ToString() ?? string.Empty;
 
-    public string EscapeSpecialCharacters(string str) => QueryParserBase.Escape(str ?? string.Empty);
+    public override string EscapeSpecialCharacters(string str) => QueryParserBase.Escape(str ?? string.Empty);
 
-    public Query CreateQuery(string pattern)
+    public override Query CreateQuery(string pattern)
     {
         // QueryParser splits on whitespace before analysis, which would break a verbatim
         // element like "Iowa Property" into two terms. Build the single term directly instead.
         if (_isNotAnalyzed && pattern.Any(char.IsWhiteSpace))
-            return CreateVerbatimQuery(pattern);
+            return VerbatimQuery.Create(FieldName, pattern);
 
-        var parser = new QueryParser(_version, FieldName, _analyzer)
+        var parser = new QueryParser(Version.LUCENE_48, FieldName, Analyzer)
         {
             AllowLeadingWildcard = true,
             LowercaseExpandedTerms = !_isNotAnalyzed,
@@ -292,41 +287,9 @@ internal class StringCollectionFieldMapper<T> : IFacetFieldMapper<T> where T : c
         return parser.Parse(pattern);
     }
 
-    /// <summary>
-    /// Term query for an escaped pattern, or a wildcard query when it has unescaped * or ? characters.
-    /// </summary>
-    private Query CreateVerbatimQuery(string pattern)
-    {
-        // literal: the element text with escapes removed. wildcard: the same text for WildcardQuery,
-        // where unescaped * and ? stay wildcards and escaped ones stay escaped (literal).
-        var literal = new System.Text.StringBuilder(pattern.Length);
-        var wildcard = new System.Text.StringBuilder(pattern.Length);
-        var isWildcard = false;
-        for (var i = 0; i < pattern.Length; i++)
-        {
-            var c = pattern[i];
-            if (c == '\\' && i + 1 < pattern.Length)
-            {
-                c = pattern[++i];
-                if (c is '*' or '?' or '\\')
-                    wildcard.Append('\\');
-            }
-            else if (c is '*' or '?')
-            {
-                isWildcard = true;
-            }
-            literal.Append(c);
-            wildcard.Append(c);
-        }
-
-        return isWildcard
-            ? new WildcardQuery(new Term(FieldName, wildcard.ToString()))
-            : new TermQuery(new Term(FieldName, literal.ToString()));
-    }
-
-    public Query CreateRangeQuery(object lowerBound, object upperBound, RangeType lowerRange, RangeType upperRange)
+    public override Query CreateRangeQuery(object lowerBound, object upperBound, RangeType lowerRange, RangeType upperRange)
         => throw new NotSupportedException("Range queries not supported on string collection fields");
 
-    public SortField CreateSortField(bool reverse)
+    public override SortField CreateSortField(bool reverse)
         => throw new NotSupportedException("Sorting not supported on string collection fields");
 }
