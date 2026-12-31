@@ -6,7 +6,6 @@ public class StorageConfiguration<T> : IStorageConfiguration<T> where T : class,
 {
     internal LambdaExpression? KeyExpression { get; private set; }
     internal KeyMode? KeyModeValue { get; private set; }
-    internal string? KeyPrefixValue { get; private set; }
     internal List<QueryablePropertyConfig> QueryableProperties { get; } = new();
     internal List<LambdaExpression> TagProperties { get; } = new();
     internal List<FieldPropertyConfig> FieldProperties { get; } = new();
@@ -24,13 +23,6 @@ public class StorageConfiguration<T> : IStorageConfiguration<T> where T : class,
     public IStorageConfiguration<T> SetKey(KeyMode strategy)
     {
         KeyModeValue = strategy;
-        return this;
-    }
-
-    public IStorageConfiguration<T> KeyPrefix(string prefix)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(prefix);
-        KeyPrefixValue = prefix;
         return this;
     }
 

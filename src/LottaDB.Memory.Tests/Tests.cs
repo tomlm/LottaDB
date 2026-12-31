@@ -10,7 +10,7 @@ internal static class Tests
 public class Memory_AdHocJoinTests : AdHocJoinTestBase { public Memory_AdHocJoinTests() : base(Tests.Configure) { } }
 public class Memory_FacetTests : FacetTestBase { public Memory_FacetTests() : base(Tests.Configure) { } }
 public class Memory_JoinTests : JoinTestBase { public Memory_JoinTests() : base(Tests.Configure) { } }
-public class Memory_KeyPrefixTests : KeyPrefixTestBase { public Memory_KeyPrefixTests() : base(Tests.Configure) { } }
+public class Memory_KeyTests : KeyTestBase { public Memory_KeyTests() : base(Tests.Configure) { } }
 public class Memory_PropertyAnalyzerTests : PropertyAnalyzerTestBase { public Memory_PropertyAnalyzerTests() : base(Tests.Configure) { } }
 public class Memory_AutoQueryableTests : AutoQueryableTestBase { public Memory_AutoQueryableTests() : base(Tests.Configure) { } }
 public class Memory_BatchTests : BatchTestBase { public Memory_BatchTests() : base(Tests.Configure) { } }

@@ -512,9 +512,6 @@ public partial class LottaDB : IDisposable
             _metadata[type] = (TypeMetadata)m.Invoke(null, new object[] { configObj, _config.AutoKeyProperties })!;
         }
 
-        foreach (var meta in _metadata.Values.Where(m => m.KeyPrefix.Length > 0))
-            meta.DerivedKeyPrefixes = [.. _metadata.Values.Where(m => m.KeyPrefix.Length > 0 && m.Type.IsSubclassOf(meta.Type)).Select(m => m.KeyPrefix).Distinct()];
-
         // Note: JsonDocument is NOT registered in _metadata — it goes through the
         // schema-aware path (JsonDocumentMapper) instead of the POCO path (TypeDocumentMapper).
     }
@@ -764,9 +761,6 @@ public partial class LottaDB : IDisposable
 
     }
 
-    /// <summary>The stored key of a key given for a <typeparamref name="T"/>, with its prefix or without; as given for a type not registered.</summary>
-    private string StoredKeyOf<T>(string key) => _metadata.TryGetValue(typeof(T), out var meta) ? meta.StoredKeyOf(key) : key;
-
     internal TypeMetadata GetMeta<T>() where T : class, new()
     {
         return GetMeta(typeof(T));
@@ -926,7 +920,7 @@ public partial class LottaDB : IDisposable
     /// <returns>An <see cref="ObjectResult"/> containing the deletion and any handler-triggered changes.</returns>
     public async Task<ObjectResult> DeleteAsync<T>(string key, CancellationToken cancellationToken = default) where T : class, new()
     {
-        var (existing, _) = await _tableAdapter.GetAsync<T>(_lottaCatalog.Name, StoredKeyOf<T>(key), cancellationToken: cancellationToken);
+        var (existing, _) = await _tableAdapter.GetAsync<T>(_lottaCatalog.Name, key, cancellationToken: cancellationToken);
 
         return await DeleteAsync<T>(existing!, cancellationToken);
     }
@@ -941,9 +935,8 @@ public partial class LottaDB : IDisposable
         {
             return new ObjectResult();
         }
-        // By its own type, as it was saved: a type can have another key or prefix than the one it derives from.
+        // By its own type, as it was saved: a type can have another key than the one it derives from.
         var key = GetMeta(entity.GetType()).GetKey(entity);
-        entity.SetKey(key);   // what its rules know it by, loaded or not
 
         using var writerLease = await AcquireWriterForAsync(entity.GetType(), cancellationToken);
         using var keyLock = await AcquireLockAsync(key, cancellationToken);
@@ -1057,7 +1050,6 @@ public partial class LottaDB : IDisposable
     /// <returns>An <see cref="ObjectResult"/> from the save operation.</returns>
     public async Task<ObjectResult> ChangeAsync<T>(string key, Func<T, T> mutate, CancellationToken cancellationToken = default) where T : class, new()
     {
-        key = StoredKeyOf<T>(key);
         const int maxAttempts = 50;
         var meta = GetMeta<T>();
 
@@ -1152,7 +1144,6 @@ public partial class LottaDB : IDisposable
     /// <returns>The object, or null if not found.</returns>
     public async Task<T?> GetAsync<T>(string key, CancellationToken cancellationToken = default) where T : class, new()
     {
-        key = StoredKeyOf<T>(key);
         var (result, etag) = await _tableAdapter.GetAsync<T>(_lottaCatalog.Name, key, cancellationToken: cancellationToken);
         if (result != null)
         {
@@ -2389,9 +2380,7 @@ public partial class LottaDB : IDisposable
 
     private (object?, Type?, string) GetDeleteTruple(object e)
     {
-        var key = GetMeta(e.GetType()).GetKey(e);
-        e.SetKey(key);   // what its rules know it by, loaded or not
-        return (e, e.GetType(), key);
+        return ((object?)e, (Type?)e.GetType(), GetMeta(e.GetType()).GetKey(e))!;
     }
 
 

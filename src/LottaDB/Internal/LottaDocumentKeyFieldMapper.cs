@@ -11,11 +11,9 @@ internal sealed class LottaDocumentKeyFieldMapper<T> : IFieldMapper<T>, IDocumen
 {
     private readonly IFieldMapper<T> _inner;
     private readonly IDocumentFieldConverter _converter;
-    private readonly string _prefix;
 
-    public LottaDocumentKeyFieldMapper(IFieldMapper<T> inner, string prefix = "")
+    public LottaDocumentKeyFieldMapper(IFieldMapper<T> inner)
     {
-        _prefix = prefix;
         _inner = inner;
         _converter = inner as IDocumentFieldConverter
             ?? throw new InvalidOperationException($"Key field mapper {inner.GetType().Name} must implement {nameof(IDocumentFieldConverter)}.");
@@ -29,7 +27,7 @@ internal sealed class LottaDocumentKeyFieldMapper<T> : IFieldMapper<T>, IDocumen
         _inner.CopyToDocument(source, target);
 
         var value = ConvertToQueryExpression(GetPropertyValue(source));
-        target.Add(new StringField(StorageFields.Key, _prefix + value, Field.Store.YES));
+        target.Add(new StringField(StorageFields.Key, value, Field.Store.YES));
     }
 
     public object GetPropertyValue(T source) => _inner.GetPropertyValue(source);
@@ -46,14 +44,13 @@ internal sealed class LottaDocumentKeyFieldMapper<T> : IFieldMapper<T>, IDocumen
 
     public Query CreateQuery(string pattern)
     {
-        // The property's own field, not the shared one: that has the prefix, of whatever type the object is.
+        // QueryParser splits on whitespace, so a key with a space in it would be looked for as two.
         if (pattern.Any(char.IsWhiteSpace))
-            return VerbatimQuery.Create(FieldName, pattern);
+            return VerbatimQuery.Create(StorageFields.Key, pattern);
 
-        // The case kept: a key is indexed as written.
         var queryParser = new Lucene.Net.QueryParsers.Classic.QueryParser(
             Lucene.Net.Util.LuceneVersion.LUCENE_48,
-            FieldName,
+            StorageFields.Key,
             new Lucene.Net.Analysis.Core.KeywordAnalyzer())
         {
             AllowLeadingWildcard = true,

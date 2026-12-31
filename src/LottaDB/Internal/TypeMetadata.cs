@@ -10,23 +10,8 @@ namespace Lotta.Internal;
 internal class TypeMetadata
 {
     public Type Type { get; }
-    /// <summary>The key an object is stored under, its <see cref="KeyPrefix"/> included.</summary>
     public Func<object, string> GetKey { get; set; } = null!;
-
-    /// <summary>Sets the key property from a stored key (<see cref="GetKey"/>'s), without the <see cref="KeyPrefix"/>.</summary>
     public Action<object, string>? SetKey { get; set; }
-
-    /// <summary>Put before the key property's value to make the stored key; empty for none.</summary>
-    public string KeyPrefix { get; set; } = "";
-
-    /// <summary>The prefixes of the types derived from this one, whose objects are read as this type too.</summary>
-    public IReadOnlyList<string> DerivedKeyPrefixes { get; set; } = [];
-
-    /// <summary>The stored key of a key given by a caller: as it is when it starts with a prefix of this type or one derived from it, else with this type's.</summary>
-    public string StoredKeyOf(string key) => KeyPrefix.Length == 0 || PrefixOn(key) != null ? key : KeyPrefix + key;
-
-    private string? PrefixOn(string key) => DerivedKeyPrefixes.Prepend(KeyPrefix).FirstOrDefault(p => key.StartsWith(p, StringComparison.Ordinal));
-
     public KeyMode KeyMode { get; set; } = KeyMode.Manual;
     public PropertyInfo? KeyProperty { get; set; }
 
@@ -62,18 +47,13 @@ internal class TypeMetadata
         var meta = new TypeMetadata(type);
 
         var (getKey, keymode, keyProp) = ResolveKey<T>(fluentConfig, autoKeyProperties);
-        meta.KeyPrefix = fluentConfig?.KeyPrefixValue ?? keyProp?.GetCustomAttribute<KeyAttribute>()?.Prefix ?? "";
-        var prefix = meta.KeyPrefix;
-        // A key that starts with the prefix would be taken for a stored one, and another object found by it.
-        meta.GetKey = prefix.Length == 0 ? getKey : obj => getKey(obj) is var key && meta.PrefixOn(key) is { } there
-            ? throw new InvalidOperationException($"The key '{key}' of {type.Name} starts with '{there}', a KeyPrefix of it or a type derived from it: it would be taken for a stored key.")
-            : prefix + key;
+        meta.GetKey = getKey;
         meta.KeyMode = keymode;
         meta.KeyProperty = keyProp;
 
         // Provide a setter for Auto key mode
         if (keyProp != null && keyProp.CanWrite)
-            meta.SetKey = (obj, key) => keyProp.SetValue(obj, key[prefix.Length..]);
+            meta.SetKey = (obj, key) => keyProp.SetValue(obj, key);
 
         ResolveQueryableProperties<T>(meta, fluentConfig);
         meta.ScoreProperty = ResolveScoreProperty(type);
@@ -481,8 +461,7 @@ internal class TypeMetadata
             {
                 Type = m.Type.FullName,
                 KeyMode = m.KeyMode.ToString(),
-                // The prefix only when there is one, so a schema without hashes as before.
-                KeyProperty = m.KeyPrefix.Length == 0 ? m.KeyProperty?.Name : $"{m.KeyPrefix}+{m.KeyProperty?.Name}",
+                KeyProperty = m.KeyProperty?.Name,
                 DefaultSearchProperty = m.DefaultSearchProperty?.Name,
                 IndexedProperties = m.IndexedProperties
                     .OrderBy(p => p.Property.Name)

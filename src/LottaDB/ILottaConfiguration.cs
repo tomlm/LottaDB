@@ -163,25 +163,6 @@ public interface IStorageConfiguration<T> where T : class, new()
     IStorageConfiguration<T> SetKey(KeyMode strategy);
 
     /// <summary>
-    /// Text put before the key to make the stored key, so objects of two types with the same ID are two objects: keys are
-    /// unique in the whole database, not in a type. <c>s.SetKey(x =&gt; x.Id).KeyPrefix("task:")</c> stores the ID
-    /// <c>abc</c> under <c>task:abc</c>, while the property, queries on it and joins to it keep <c>abc</c>.
-    /// </summary>
-    /// <remarks>
-    /// Methods with a type (<c>GetAsync&lt;T&gt;</c>, <c>ChangeAsync&lt;T&gt;</c>, <c>DeleteAsync&lt;T&gt;</c>) take the
-    /// key without the prefix, which is then <c>T</c>'s, or the stored key, which can also be of a type derived from <c>T</c>.
-    /// Methods without a type and <see cref="ObjectChange.Key"/> have the stored key, as does <c>GetKey()</c> of an object
-    /// that was saved, read or deleted. Saving an object whose key already starts with the prefix, or that of a derived type,
-    /// throws. A type derived from <c>T</c> does not take over a prefix set here.
-    /// <para>
-    /// Objects already stored without the prefix are not moved: after one is added they are no longer found by key, and
-    /// saving one again makes a second. Save them again under the new keys and delete the old, or use the prefix their
-    /// stored keys already start with.
-    /// </para>
-    /// </remarks>
-    IStorageConfiguration<T> KeyPrefix(string prefix);
-
-    /// <summary>
     /// Make a property queryable: promotes it to a Table Storage column for server-side
     /// filtering AND indexes it in Lucene for search.
     /// </summary>

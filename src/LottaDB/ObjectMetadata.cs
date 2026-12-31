@@ -95,8 +95,7 @@ public static class ObjectExtensions
     /// <summary>
     /// Get the storage key for this object. Checks (in order):
     /// 1. Key from ObjectMetadata (set by LottaDB on read/save operations)
-    /// 2. Value of the property marked with <see cref="KeyAttribute"/> (via cached reflection), after the attribute's
-    /// <see cref="KeyAttribute.Prefix"/>. A key or prefix set in code is not known until the object is saved, read or deleted.
+    /// 2. Value of the property marked with <see cref="KeyAttribute"/> (via cached reflection)
     /// Returns null if neither is available.
     /// </summary>
     public static string? GetKey<T>(this T obj) where T : class
@@ -106,7 +105,7 @@ public static class ObjectExtensions
 
         var keyProp = GetKeyProperty(obj.GetType());
         if (keyProp != null)
-            return keyProp.GetValue(obj)?.ToString() is { } key ? keyProp.GetCustomAttribute<KeyAttribute>()!.Prefix + key : null;
+            return keyProp.GetValue(obj)?.ToString();
 
         return null;
     }

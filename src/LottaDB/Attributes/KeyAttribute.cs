@@ -19,9 +19,4 @@ public class KeyAttribute : FieldAttribute
 
     /// <summary>The strategy for generating the key. Defaults to <see cref="KeyMode.Manual"/>.</summary>
     public KeyMode Mode { get; set; } = KeyMode.Manual;
-
-    /// <summary>
-    /// Put before the property's value to make the stored key: see <see cref="IStorageConfiguration{T}.KeyPrefix"/>.
-    /// </summary>
-    public string Prefix { get; set; } = "";
 }

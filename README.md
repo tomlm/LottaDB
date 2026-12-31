@@ -92,7 +92,6 @@ public class Note
 | Attribute | Effect |
 |-----------|--------|
 | `[Key]` | Designates the unique key property. Without it, a ULID is auto-generated. |
-| `[Key(Prefix = "note:")]` | Puts the prefix before the value to make the stored key, so two types can have the same ID. Keys are unique in the whole database, not in a type. Fluent: `s.SetKey(n => n.NoteId).KeyPrefix("note:")`. |
 | `[Queryable]` | Controls how a property is indexed. Strings get full-text search by default. |
 | `[Queryable(Facet = true)]` | Also makes the property's values countable with `.Facets(...)`. |
 | `[Queryable(Analyzer = typeof(EnglishAnalyzer))]` | Analyzes the text with that Lucene analyzer in place of `StandardAnalyzer`, so "repairs" finds "repaired". A property name has one analyzer in all types of a database. Fluent: `.AnalyzeWith<EnglishAnalyzer>()`. |
@@ -100,21 +99,6 @@ public class Note
 | `[NotQueryable]` | Excludes a property from automatic indexing (useful for large strings). |
 | `[DefaultSearch]` | (class-level) Sets the default property for free-text queries. |
 | `[NotSearchable]` | (class-level) Stores the type in the table only, never in the search index: for logs and records read back by key or `GetManyAsync`, never searched. Its writes take no index writer or write lock, a rebuild passes it by, and `Search<T>` throws for it. Fluent: `Store<T>(s => s.Searchable(false))`. |
-
-With a key prefix, the property, queries on it and joins to it have the bare ID, and the stored key has the prefix:
-
-```csharp
-public class Goal
-{
-    [Key(Prefix = "goal:")]
-    public string Id { get; set; } = "";
-}
-
-await db.SaveAsync(new Goal { Id = "abc" });              // stored under goal:abc
-await db.GetAsync<Goal>("abc");                           // by ID; "goal:abc" works too
-await db.GetAsync("goal:abc");                            // without a type, by the stored key
-db.Search<Goal>(g => g.Id == "abc");
-```
 
 ## Facets and Joins
 

@@ -107,8 +107,8 @@ internal class TypeDocumentMapper<T> : DocumentMapperBase<T>
             // converted keys) keeps that base, which is what lets Lucene.Net.Linq run a
             // join on a string key inside Lucene. Any other mapper is wrapped.
             AddKeyField(fieldMapper.GetType() == typeof(ReflectionFieldMapper<T>)
-                ? new LottaKeyFieldMapper<T>((ReflectionFieldMapper<T>)fieldMapper, meta.KeyPrefix)
-                : new LottaDocumentKeyFieldMapper<T>(fieldMapper, meta.KeyPrefix));
+                ? new LottaKeyFieldMapper<T>((ReflectionFieldMapper<T>)fieldMapper)
+                : new LottaDocumentKeyFieldMapper<T>(fieldMapper));
         }
 
         foreach (var propName in source.AllProperties)
