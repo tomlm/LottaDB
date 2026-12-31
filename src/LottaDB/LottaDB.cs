@@ -174,6 +174,7 @@ public partial class LottaDB : IDisposable
             _perFieldAnalyzer.Merge(mapper.Analyzer);
         foreach (var mapper in _dynamicMappers.Values)
             _perFieldAnalyzer.Merge(mapper.Analyzer);
+        AddPropertyAnalyzers();
 
         // No IndexWriter here — the cross-process write lock is taken lazily on the first
         // write (see AcquireWriterAsync) so read-only processes never contend for it.
@@ -476,6 +477,26 @@ public partial class LottaDB : IDisposable
         // A type stored only (not searchable) has no mapper: nothing of it is ever indexed.
         foreach (var type in _metadata.Values.Where(m => m.IsSearchable).Select(m => m.Type))
             method.MakeGenericMethod(type).Invoke(this, null);
+    }
+
+    /// <summary>
+    /// The analyzers asked for of a property: its field's, whatever type was merged last. A field two types analyze
+    /// differently is an error: they share it, and one's words would not be found as the other's searches look for them.
+    /// </summary>
+    private void AddPropertyAnalyzers()
+    {
+        foreach (var field in _metadata.Values.Where(m => m.IsSearchable).SelectMany(m => m.IndexedProperties.Where(p => !p.IsNotAnalyzed
+                && (p.Property.PropertyType == typeof(string) || TypeUtils.IsStringCollection(p.Property.PropertyType))).Select(p => (Type: m.Type.Name, Property: p)))
+            .GroupBy(p => p.Property.Property.Name, StringComparer.Ordinal))
+        {
+            var asked = field.Select(p => p.Property.Analyzer).Distinct().ToList();
+            if (asked.Count > 1)
+                throw new InvalidOperationException(
+                    $"The types of a database share one index, so '{field.Key}' needs one analyzer in all of them: "
+                    + string.Join(", ", field.Select(p => $"{p.Type} has {p.Property.Analyzer?.Name ?? "the default"}")) + ".");
+            if (asked[0] is { } analyzer)
+                _perFieldAnalyzer.AddAnalyzer(field.Key, Analyzers.Of(analyzer));
+        }
     }
 
     private void WarmUpMapper<T>() where T : class, new()
@@ -914,8 +935,8 @@ public partial class LottaDB : IDisposable
         {
             return new ObjectResult();
         }
-        var meta = GetMeta<T>();
-        var key = meta.GetKey(entity);
+        // By its own type, as it was saved: a type can have another key than the one it derives from.
+        var key = GetMeta(entity.GetType()).GetKey(entity);
 
         using var writerLease = await AcquireWriterForAsync(entity.GetType(), cancellationToken);
         using var keyLock = await AcquireLockAsync(key, cancellationToken);
@@ -1400,6 +1421,7 @@ public partial class LottaDB : IDisposable
         lock (_lock)
         {
             _perFieldAnalyzer.Merge(mapper.Analyzer);
+            AddPropertyAnalyzers();
         }
     }
 

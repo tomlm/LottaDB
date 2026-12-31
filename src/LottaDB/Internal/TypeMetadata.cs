@@ -57,6 +57,11 @@ internal class TypeMetadata
 
         ResolveQueryableProperties<T>(meta, fluentConfig);
         meta.ScoreProperty = ResolveScoreProperty(type);
+        foreach (var indexed in meta.IndexedProperties.Where(p => p.Analyzer != null))
+        {
+            if (indexed.IsNotAnalyzed || (indexed.Property.PropertyType != typeof(string) && !TypeUtils.IsStringCollection(indexed.Property.PropertyType)))
+                throw new InvalidOperationException($"{type.Name}.{indexed.Property.Name} has an analyzer ({indexed.Analyzer!.Name}), but is not an analyzed string or collection of strings.");
+        }
 
         if (type.GetCustomAttribute<NotSearchableAttribute>(inherit: false) != null || fluentConfig?.IsSearchableDisabled == true)
         {
@@ -161,7 +166,7 @@ internal class TypeMetadata
             var queryableAttr = prop.GetCustomAttribute<QueryableAttribute>();
             if (queryableAttr != null)
             {
-                AddQueryable(meta, prop, queryableAttr.Mode, queryableAttr.Vector, queryableAttr.Facet);
+                AddQueryable(meta, prop, queryableAttr.Mode, queryableAttr.Vector, queryableAttr.Facet, queryableAttr.Analyzer, queryableAttr.Stored);
                 continue;
             }
 
@@ -186,6 +191,7 @@ internal class TypeMetadata
                                      || fieldAttr.IndexMode == Lucene.Net.Linq.Mapping.IndexMode.NotAnalyzedNoNorms,
                         IsVectorField = vectorAttr != null,
                         IsFacet = fieldAttr.Facet,
+                        Analyzer = fieldAttr.Analyzer,
                     });
                 }
             }
@@ -216,7 +222,7 @@ internal class TypeMetadata
             var propInfo = ExtractPropertyInfo(config.Expression);
             if (propInfo != null && !meta.Tags.Any(t => t.Property == propInfo))
             {
-                AddQueryable(meta, propInfo, config.Mode, config.IsVectorField, config.IsFacet);
+                AddQueryable(meta, propInfo, config.Mode, config.IsVectorField, config.IsFacet, config.Analyzer, config.IsStored);
                 SetTemporal<T>(meta, propInfo, config.TemporalMode, config.TimexAnchor);
             }
         }
@@ -241,6 +247,8 @@ internal class TypeMetadata
                     IsNotAnalyzed = config.IsNotAnalyzed,
                     IsVectorField = config.IsVectorField,
                     IsFacet = config.IsFacet,
+                    Analyzer = config.Analyzer,
+                    IsStored = config.IsStored,
                 });
             }
             if (propInfo != null)
@@ -321,6 +329,8 @@ internal class TypeMetadata
             IsNotAnalyzed = indexed?.IsNotAnalyzed ?? true,
             IsVectorField = indexed?.IsVectorField ?? false,
             IsFacet = indexed?.IsFacet ?? false,
+            Analyzer = indexed?.Analyzer,
+            IsStored = indexed?.IsStored ?? false,
             Temporal = mode,
             TimexAnchor = anchor,
         };
@@ -401,7 +411,7 @@ internal class TypeMetadata
         });
     }
 
-    private static void AddQueryable(TypeMetadata meta, PropertyInfo prop, QueryableMode mode, bool vector = false, bool facet = false)
+    private static void AddQueryable(TypeMetadata meta, PropertyInfo prop, QueryableMode mode, bool vector = false, bool facet = false, Type? analyzer = null, bool stored = false)
     {
         // Table Storage tag
         meta.Tags.Add(new TagInfo
@@ -416,6 +426,7 @@ internal class TypeMetadata
         {
             QueryableMode.NotAnalyzed => true,
             QueryableMode.Analyzed => false,
+            _ when analyzer != null => false,
             // Auto: strings and string collections are analyzed, everything else is not
             _ => prop.PropertyType != typeof(string) && !TypeUtils.IsStringCollection(prop.PropertyType)
         };
@@ -426,6 +437,8 @@ internal class TypeMetadata
             IsNotAnalyzed = isNotAnalyzed,
             IsVectorField = vector,
             IsFacet = facet,
+            Analyzer = analyzer,
+            IsStored = stored,
         });
     }
 
@@ -465,6 +478,10 @@ internal class TypeMetadata
                         };
                         if (p.IsFacet)
                             entry["IsFacet"] = true;
+                        if (p.Analyzer != null)
+                            entry["Analyzer"] = p.Analyzer.FullName;
+                        if (p.IsStored)
+                            entry["IsStored"] = true;
                         // Written only when set, as IsFacet is: schemas without temporal fields hash as before.
                         if (p.Temporal != TemporalMode.None)
                             entry["Temporal"] = p.Temporal == TemporalMode.Timex ? $"timex:{p.TimexAnchor?.Name}" : "date";
@@ -552,6 +569,10 @@ internal class IndexedTypeProperty
     public bool IsNotAnalyzed { get; init; }
     public bool IsVectorField { get; init; }
     public bool IsFacet { get; init; }
+    /// <summary>The analyzer type asked for; null for the default one.</summary>
+    public Type? Analyzer { get; init; }
+    /// <summary>Whether the value is kept in the index, for <c>ExactMatch</c> on an analyzed property.</summary>
+    public bool IsStored { get; init; }
     public TemporalMode Temporal { get; init; }
     /// <summary>The property TIMEX values are resolved against, when <see cref="Temporal"/> is <see cref="TemporalMode.Timex"/>.</summary>
     public PropertyInfo? TimexAnchor { get; init; }

@@ -44,6 +44,10 @@ internal sealed class LottaDocumentKeyFieldMapper<T> : IFieldMapper<T>, IDocumen
 
     public Query CreateQuery(string pattern)
     {
+        // QueryParser splits on whitespace, so a key with a space in it would be looked for as two.
+        if (pattern.Any(char.IsWhiteSpace))
+            return VerbatimQuery.Create(StorageFields.Key, pattern);
+
         var queryParser = new Lucene.Net.QueryParsers.Classic.QueryParser(
             Lucene.Net.Util.LuceneVersion.LUCENE_48,
             StorageFields.Key,

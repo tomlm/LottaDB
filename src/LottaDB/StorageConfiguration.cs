@@ -83,7 +83,11 @@ internal class QueryablePropertyConfig : IQueryableConfiguration
     }
 
     public IQueryableConfiguration Analyzed() { Mode = QueryableMode.Analyzed; return this; }
-    public IQueryableConfiguration NotAnalyzed() { Mode = QueryableMode.NotAnalyzed; return this; }
+    public IQueryableConfiguration NotAnalyzed() { Mode = QueryableMode.NotAnalyzed; Analyzer = null; return this; }
+    public IQueryableConfiguration AnalyzeWith<TAnalyzer>() where TAnalyzer : Lucene.Net.Analysis.Analyzer { Mode = QueryableMode.Analyzed; Analyzer = typeof(TAnalyzer); return this; }
+    public IQueryableConfiguration Stored() { IsStored = true; return this; }
+    internal Type? Analyzer { get; private set; }
+    internal bool IsStored { get; private set; }
     public IQueryableConfiguration Vector() { IsVectorField = true; return this; }
     public IQueryableConfiguration Facet() { IsFacet = true; return this; }
     internal bool IsFacet { get; private set; }
@@ -105,7 +109,11 @@ internal class FieldPropertyConfig : IFieldConfiguration
     }
 
     public IFieldConfiguration Analyzed() { IsNotAnalyzed = false; return this; }
-    public IFieldConfiguration NotAnalyzed() { IsNotAnalyzed = true; return this; }
+    public IFieldConfiguration NotAnalyzed() { IsNotAnalyzed = true; Analyzer = null; return this; }
+    public IFieldConfiguration AnalyzeWith<TAnalyzer>() where TAnalyzer : Lucene.Net.Analysis.Analyzer { IsNotAnalyzed = false; Analyzer = typeof(TAnalyzer); return this; }
+    public IFieldConfiguration Stored() { IsStored = true; return this; }
+    internal Type? Analyzer { get; private set; }
+    internal bool IsStored { get; private set; }
     public IFieldConfiguration Vector() { IsVectorField = true; return this; }
     public IFieldConfiguration Facet() { IsFacet = true; return this; }
     internal bool IsFacet { get; private set; }

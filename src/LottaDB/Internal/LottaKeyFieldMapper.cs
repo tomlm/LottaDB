@@ -38,6 +38,10 @@ internal sealed class LottaKeyFieldMapper<T> : ReflectionFieldMapper<T>
 
     public override Query CreateQuery(string pattern)
     {
+        // QueryParser splits on whitespace, so a key with a space in it would be looked for as two.
+        if (pattern.Any(char.IsWhiteSpace))
+            return VerbatimQuery.Create(StorageFields.Key, pattern);
+
         var queryParser = new QueryParser(LuceneVersion.LUCENE_48, StorageFields.Key, new KeywordAnalyzer())
         {
             AllowLeadingWildcard = true,

@@ -28,6 +28,18 @@ public class QueryableAttribute : Attribute
     /// </summary>
     public bool Facet { get; set; }
 
+    /// <summary>
+    /// The analyzer type that makes the words of a string, or a collection of strings, in place of the default
+    /// <c>StandardAnalyzer</c>: see <see cref="IQueryableConfiguration.AnalyzeWith{TAnalyzer}"/>.
+    /// </summary>
+    public Type? Analyzer { get; set; }
+
+    /// <summary>
+    /// When <c>true</c>, the property's value is kept in the index beside its words, for <c>ExactMatch(...)</c> on an
+    /// analyzed property: see <see cref="IQueryableConfiguration.Stored"/>.
+    /// </summary>
+    public bool Stored { get; set; }
+
     /// <summary>Queryable with smart defaults based on property type.</summary>
     public QueryableAttribute()
     {

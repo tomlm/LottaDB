@@ -94,6 +94,8 @@ public class Note
 | `[Key]` | Designates the unique key property. Without it, a ULID is auto-generated. |
 | `[Queryable]` | Controls how a property is indexed. Strings get full-text search by default. |
 | `[Queryable(Facet = true)]` | Also makes the property's values countable with `.Facets(...)`. |
+| `[Queryable(Analyzer = typeof(EnglishAnalyzer))]` | Analyzes the text with that Lucene analyzer in place of `StandardAnalyzer`, so "repairs" finds "repaired". A property name has one analyzer in all types of a database. Fluent: `.AnalyzeWith<EnglishAnalyzer>()`. |
+| `[Queryable(Stored = true)]` | Keeps the value in the index, for `ExactMatch(...)` on a full-text property. `NotAnalyzed` properties do not need it. Fluent: `.Stored()`. |
 | `[NotQueryable]` | Excludes a property from automatic indexing (useful for large strings). |
 | `[DefaultSearch]` | (class-level) Sets the default property for free-text queries. |
 | `[NotSearchable]` | (class-level) Stores the type in the table only, never in the search index: for logs and records read back by key or `GetManyAsync`, never searched. Its writes take no index writer or write lock, a rebuild passes it by, and `Search<T>` throws for it. Fluent: `Store<T>(s => s.Searchable(false))`. |
